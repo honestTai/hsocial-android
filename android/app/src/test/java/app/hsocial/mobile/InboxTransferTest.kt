@@ -131,7 +131,7 @@ class InboxTransferTest {
                     update?.invoke(files, notify)
                     updates.trySend(notify)
                 }
-                val rows = """[{"id":"f","name":"report.txt","sha256":"$sha","size":2,"canRemove":false},{"id":"own","name":"a","sha256":"b","size":1,"incoming":false,"canRemove":false},{"id":"second","name":"s","sha256":"c","size":1,"incoming":true,"canRemove":true}]"""
+                val rows = """[{"id":"f","name":"report.txt","sha256":"$sha","size":2,"canRemove":false},{"id":"own","name":"a","sha256":"b","size":1,"incoming":false,"canRemove":false},{"id":"chat","name":"photo.png","sha256":"e","size":1,"incoming":true,"purpose":"attachment","canRemove":true},{"id":"second","name":"s","sha256":"c","size":1,"incoming":true,"purpose":"inbox","canRemove":true}]"""
                 val firstList = CompletableDeferred<Unit>()
                 val proceed = Channel<Unit>(Channel.UNLIMITED)
                 val bridge = async(Dispatchers.IO) {
@@ -187,6 +187,10 @@ class InboxTransferTest {
                         assertEquals(InboxFileDeliveryState.Pending, model.inboxDeliveryState("hub", file))
                         val own = rt.inboxFiles.first { it.id == "own" }
                         assertEquals(InboxFileDeliveryState.Uploaded, model.inboxDeliveryState("hub", own))
+                        val chat = rt.inboxFiles.first { it.id == "chat" }
+                        assertTrue(chat.isAttachment)
+                        assertFalse(chat.isIncoming)
+                        assertEquals(InboxFileDeliveryState.Attachment, model.inboxDeliveryState("hub", chat))
                         seed("a")
                         assertEquals(InboxFileDeliveryState.Paused(1, 2), model.inboxDeliveryState("hub", file))
                         model.clearPausedDownload("hub", file)

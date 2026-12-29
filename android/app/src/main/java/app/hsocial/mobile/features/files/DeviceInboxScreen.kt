@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,8 +28,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PauseCircle
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,6 +67,7 @@ import app.hsocial.mobile.core.ControlTarget
 import app.hsocial.mobile.core.InboxFile
 import app.hsocial.mobile.core.InboxFileDeliveryState
 import app.hsocial.mobile.core.TransferClient
+import app.hsocial.mobile.core.TransferPurpose
 import app.hsocial.mobile.designsystem.Format
 import app.hsocial.mobile.designsystem.SolidPrimaryButton
 import app.hsocial.mobile.designsystem.Theme
@@ -150,7 +154,11 @@ class FileDraftController(
                 var tempFile: File? = null
                 try {
                     tempFile = copyUriToTempFile(context, uri)
-                    val uploaded = model.transfers(target).upload(tempFile, reqId) { p ->
+                    val uploaded = model.transfers(target).upload(
+                        file = tempFile,
+                        requestId = reqId,
+                        purpose = if (attachToDraft) TransferPurpose.ATTACHMENT else TransferPurpose.INBOX,
+                    ) { p ->
                         progress = p.toFloat().coerceIn(0f, 1f)
                     }
                     if (attachToDraft) addExisting(uploaded)
@@ -226,19 +234,21 @@ fun DeviceInboxSheet(
     val sharedExports = remember(model.allFiles, target.hostId) {
         model.allFiles.filter { it.hostId == target.hostId }
     }
-    val statusSummary = remember(inboxFiles, target.hostId, receiptRev, uiTick) {
+    val transferFiles = remember(inboxFiles) { inboxFiles.filterNot { it.isAttachment } }
+    val attachmentFiles = remember(inboxFiles) { inboxFiles.filter { it.isAttachment } }
+    val statusSummary = remember(transferFiles, target.hostId, receiptRev, uiTick) {
         var pending = 0
         var verified = 0
-        for (file in inboxFiles) {
+        for (file in transferFiles) {
             when (model.inboxDeliveryState(target.hostId, file)) {
                 is InboxFileDeliveryState.Pending, is InboxFileDeliveryState.Paused -> pending++
                 is InboxFileDeliveryState.Verified -> verified++
-                is InboxFileDeliveryState.Uploaded -> Unit
+                is InboxFileDeliveryState.Uploaded, is InboxFileDeliveryState.Attachment -> Unit
             }
         }
         buildList {
-            if (pending > 0) add("待下载 $pending")
-            if (verified > 0) add("已校验 $verified")
+            if (pending > 0) add("待保存 $pending")
+            if (verified > 0) add("已保存 $verified")
         }.joinToString(" · ")
     }
 
@@ -306,7 +316,18 @@ fun DeviceInboxSheet(
                     Spacer(Modifier.width(6.dp))
                     Text("发送文件到此设备")
                 }
-                Text("单文件上限 64 MiB · SHA-256 完整性校验与断点续传", fontSize = 11.5.sp, color = c.ink3)
+                val totalSpoolBytes = remember(inboxFiles) { inboxFiles.sumOf { it.size.toLong() } }
+                val spoolUsage = remember(totalSpoolBytes) {
+                    val mib = totalSpoolBytes / (1024.0 * 1024.0)
+                    val used = when {
+                        totalSpoolBytes <= 0L -> "0"
+                        mib < 0.1 -> "0.1"
+                        mib >= 100.0 -> "${mib.toInt()}"
+                        else -> "%.1f".format(mib)
+                    }
+                    "暂存空间 $used / 512 MiB"
+                }
+                Text("单文件上限 64 MiB · $spoolUsage", fontSize = 11.5.sp, color = c.ink3)
             }
 
             draft.progress?.let { p ->
@@ -340,6 +361,47 @@ fun DeviceInboxSheet(
             }
             issue?.let { Text(it, fontSize = 13.sp, color = c.danger) }
 
+            val onClickFile: (InboxFile, InboxFileDeliveryState) -> Unit = { file, delivery ->
+                if (choose != null) {
+                    choose(file)
+                    onDismiss()
+                } else {
+                    activeDownloadJob = scope.launch {
+                        val initialProgress = when (delivery) {
+                            is InboxFileDeliveryState.Paused ->
+                                if (delivery.totalBytes > 0) delivery.downloadedBytes.toFloat() / delivery.totalBytes else 0.02f
+                            else -> 0.02f
+                        }
+                        downloadProgress = Triple(file.id, file.name, initialProgress)
+                        try {
+                            val local = model.transfers(target).download(
+                                file = file,
+                                receiptStore = model.transferReceipts,
+                            ) { p ->
+                                downloadProgress = Triple(file.id, file.name, p.toFloat())
+                            }
+                            downloadProgress = null
+                            activeDownloadJob = null
+                            shareFileViaSystemSheet(context, local)
+                        } catch (_: CancellationException) {
+                            downloadProgress = null
+                            activeDownloadJob = null
+                        } catch (e: Exception) {
+                            downloadProgress = null
+                            activeDownloadJob = null
+                            model.showToast("exclamationmark.triangle.fill", e.message ?: "下载失败", true)
+                        }
+                    }
+                }
+            }
+            val onRemoveFile: (InboxFile) -> Unit = { file ->
+                scope.launch {
+                    runCatching { model.transfers(target).remove(file) }
+                        .onSuccess { reloadTick++ }
+                        .onFailure { model.showToast("trash", it.message ?: "删除失败", true) }
+                }
+            }
+
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 24.dp),
@@ -347,7 +409,7 @@ fun DeviceInboxSheet(
             ) {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text("收件箱 (${inboxFiles.size})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.ink3)
+                        Text("收件箱 (${transferFiles.size})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.ink3)
                         Spacer(Modifier.weight(1f))
                         if (choose == null && statusSummary.isNotEmpty()) {
                             Text(statusSummary, fontSize = 11.5.sp, color = c.ink3)
@@ -360,146 +422,57 @@ fun DeviceInboxSheet(
                             CircularProgressIndicator(strokeWidth = 2.dp, color = c.ink)
                         }
                     }
-                } else if (inboxFiles.isEmpty()) {
+                } else if (transferFiles.isEmpty()) {
                     item {
-                        Text("收件箱里还没有文件", fontSize = 13.5.sp, color = c.ink3, modifier = Modifier.padding(vertical = 12.dp))
+                        Text("暂无跨设备互传文件", fontSize = 13.5.sp, color = c.ink3, modifier = Modifier.padding(vertical = 12.dp))
                     }
                 } else {
-                    items(inboxFiles, key = { it.id }) { file ->
+                    items(transferFiles, key = { it.id }) { file ->
                         val delivery = remember(file, target.hostId, receiptRev, uiTick) {
                             model.inboxDeliveryState(target.hostId, file)
                         }
-                        val activeDownload = downloadProgress?.takeIf { it.first == file.id }
-                        val isDownloading = activeDownload != null
-                        val leadingIcon = when {
-                            isDownloading -> Icons.Rounded.Download
-                            delivery is InboxFileDeliveryState.Verified -> Icons.Rounded.CheckCircle
-                            delivery is InboxFileDeliveryState.Paused -> Icons.Rounded.PauseCircle
-                            else -> Icons.Rounded.Description
-                        }
-                        val leadingTint = when {
-                            isDownloading -> c.link
-                            delivery is InboxFileDeliveryState.Verified -> c.ok
-                            delivery is InboxFileDeliveryState.Paused -> c.orange
-                            delivery is InboxFileDeliveryState.Pending -> c.link
-                            else -> c.ink3
-                        }
-                        val subtitle = when {
-                            isDownloading -> "${file.sizeText} · 正在分块下载并校验 SHA-256（${(activeDownload.third * 100).toInt()}%）"
-                            delivery is InboxFileDeliveryState.Verified -> {
-                                val whenText = Format.relativeInstant(Instant.ofEpochMilli(delivery.verifiedAtMs))
-                                if (whenText.isEmpty()) "${file.sizeText} · SHA-256 已校验" else "${file.sizeText} · ${whenText}已校验"
-                            }
-                            delivery is InboxFileDeliveryState.Paused ->
-                                "已接收 ${formatByteSize(delivery.downloadedBytes)} / ${file.sizeText} · 点击续传"
-                            delivery is InboxFileDeliveryState.Pending && !file.sender.isNullOrBlank() ->
-                                "${file.sizeText} · 来自 ${file.sender}"
-                            else -> file.sizeText
-                        }
+                        InboxFileRowCard(
+                            file = file,
+                            delivery = delivery,
+                            activeDownload = downloadProgress?.takeIf { it.first == file.id },
+                            busy = downloadProgress != null,
+                            pickerMode = choose != null,
+                            canRemove = target.canConfirmWrites && file.canRemove == true,
+                            onClick = { onClickFile(file, delivery) },
+                            onClearPaused = { model.clearPausedDownload(target.hostId, file) },
+                            onRemove = { onRemoveFile(file) },
+                        )
+                    }
+                }
 
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(c.card)
-                                .clickable(enabled = downloadProgress == null) {
-                                    if (choose != null) {
-                                        choose(file)
-                                        onDismiss()
-                                    } else {
-                                        activeDownloadJob = scope.launch {
-                                            val initialProgress = when (delivery) {
-                                                is InboxFileDeliveryState.Paused ->
-                                                    if (delivery.totalBytes > 0) delivery.downloadedBytes.toFloat() / delivery.totalBytes else 0.02f
-                                                else -> 0.02f
-                                            }
-                                            downloadProgress = Triple(file.id, file.name, initialProgress)
-                                            try {
-                                                val local = model.transfers(target).download(
-                                                    file = file,
-                                                    receiptStore = model.transferReceipts,
-                                                ) { p ->
-                                                    downloadProgress = Triple(file.id, file.name, p.toFloat())
-                                                }
-                                                downloadProgress = null
-                                                activeDownloadJob = null
-                                                shareFileViaSystemSheet(context, local)
-                                            } catch (_: CancellationException) {
-                                                downloadProgress = null
-                                                activeDownloadJob = null
-                                            } catch (e: Exception) {
-                                                downloadProgress = null
-                                                activeDownloadJob = null
-                                                model.showToast("exclamationmark.triangle.fill", e.message ?: "下载失败", true)
-                                            }
-                                        }
-                                    }
-                                }
-                                .padding(12.dp),
+                if (attachmentFiles.isNotEmpty()) {
+                    item {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                         ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(leadingIcon, contentDescription = null, tint = leadingTint, modifier = Modifier.size(22.dp))
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            file.name,
-                                            fontSize = 14.5.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = c.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        if (choose == null) {
-                                            InboxStatusPill(
-                                                delivery = delivery,
-                                                downloadingProgress = activeDownload?.third,
-                                            )
-                                        }
-                                    }
-                                    Text(subtitle, fontSize = 12.sp, color = c.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                if (choose == null && delivery is InboxFileDeliveryState.Paused && !isDownloading) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "续传", tint = c.orange, modifier = Modifier.size(20.dp))
-                                    IconButton(
-                                        onClick = { model.clearPausedDownload(target.hostId, file) },
-                                        modifier = Modifier.size(30.dp),
-                                    ) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "放弃断点", tint = c.ink3, modifier = Modifier.size(16.dp))
-                                    }
-                                } else if (choose == null && target.canConfirmWrites && file.canRemove == true) {
-                                    IconButton(
-                                        onClick = {
-                                            scope.launch {
-                                                runCatching { model.transfers(target).remove(file) }
-                                                    .onSuccess { reloadTick++ }
-                                                    .onFailure { model.showToast("trash", it.message ?: "删除失败", true) }
-                                            }
-                                        },
-                                    ) {
-                                        Icon(Icons.Rounded.Delete, contentDescription = "删除", tint = c.danger, modifier = Modifier.size(18.dp))
-                                    }
-                                } else if (choose == null) {
-                                    Icon(Icons.Rounded.Download, contentDescription = "下载", tint = if (delivery is InboxFileDeliveryState.Verified) c.ink3 else c.link, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                            if (choose == null && delivery is InboxFileDeliveryState.Paused && delivery.totalBytes > 0 && !isDownloading) {
-                                LinearProgressIndicator(
-                                    progress = { delivery.downloadedBytes.toFloat() / delivery.totalBytes },
-                                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
-                                    color = c.orange,
-                                    trackColor = c.subtle,
-                                )
+                            Text("聊天附件 (${attachmentFiles.size})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.ink3)
+                            Spacer(Modifier.weight(1f))
+                            if (choose == null) {
+                                Text("不计入互传提醒", fontSize = 11.5.sp, color = c.ink3)
                             }
                         }
+                    }
+                    items(attachmentFiles, key = { "att_${it.id}" }) { file ->
+                        val delivery = remember(file, target.hostId, receiptRev, uiTick) {
+                            model.inboxDeliveryState(target.hostId, file)
+                        }
+                        InboxFileRowCard(
+                            file = file,
+                            delivery = delivery,
+                            activeDownload = downloadProgress?.takeIf { it.first == file.id },
+                            busy = downloadProgress != null,
+                            pickerMode = choose != null,
+                            canRemove = target.canConfirmWrites && file.canRemove == true,
+                            onClick = { onClickFile(file, delivery) },
+                            onClearPaused = { model.clearPausedDownload(target.hostId, file) },
+                            onRemove = { onRemoveFile(file) },
+                        )
                     }
                 }
 
@@ -551,6 +524,145 @@ fun DeviceInboxSheet(
 }
 
 @Composable
+private fun InboxFileRowCard(
+    file: InboxFile,
+    delivery: InboxFileDeliveryState,
+    activeDownload: Triple<String, String, Float>?,
+    busy: Boolean,
+    pickerMode: Boolean,
+    canRemove: Boolean,
+    onClick: () -> Unit,
+    onClearPaused: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val c = Theme.colors
+    val isDownloading = activeDownload != null
+    val subtitle = when {
+        isDownloading -> "${file.sizeText} · 正在分块下载并校验 SHA-256（${(activeDownload.third * 100).toInt()}%）"
+        delivery is InboxFileDeliveryState.Verified -> {
+            val whenText = Format.relativeInstant(Instant.ofEpochMilli(delivery.verifiedAtMs))
+            if (whenText.isEmpty()) "${file.sizeText} · SHA-256 已校验" else "${file.sizeText} · ${whenText}已校验"
+        }
+        delivery is InboxFileDeliveryState.Paused ->
+            "已接收 ${formatByteSize(delivery.downloadedBytes)} / ${file.sizeText} · 点击续传"
+        delivery is InboxFileDeliveryState.Pending && !file.sender.isNullOrBlank() ->
+            "${file.sizeText} · 来自 ${file.sender}"
+        delivery is InboxFileDeliveryState.Attachment && !file.sender.isNullOrBlank() ->
+            "${file.sizeText} · ${file.sender}"
+        else -> file.sizeText
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.card)
+            .clickable(enabled = !busy, onClick = onClick)
+            .padding(12.dp),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            FileTypeIconBadge(name = file.name)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        file.name,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = c.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (!pickerMode) {
+                        InboxStatusPill(
+                            delivery = delivery,
+                            downloadingProgress = activeDownload?.third,
+                        )
+                    }
+                }
+                Text(subtitle, fontSize = 12.sp, color = c.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (!pickerMode && delivery is InboxFileDeliveryState.Paused && !isDownloading) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = "续传", tint = c.orange, modifier = Modifier.size(20.dp))
+                IconButton(
+                    onClick = onClearPaused,
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "放弃断点", tint = c.ink3, modifier = Modifier.size(16.dp))
+                }
+            } else if (!pickerMode && delivery is InboxFileDeliveryState.Pending && !isDownloading) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.desk)
+                        .border(0.75.dp, c.line, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text("保存", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = c.ink)
+                }
+            } else if (!pickerMode && canRemove) {
+                IconButton(onClick = onRemove) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "删除", tint = c.danger, modifier = Modifier.size(18.dp))
+                }
+            } else if (!pickerMode) {
+                Icon(Icons.Rounded.Download, contentDescription = "保存", tint = if (delivery is InboxFileDeliveryState.Verified) c.ink3 else c.link, modifier = Modifier.size(18.dp))
+            }
+        }
+        if (!pickerMode && delivery is InboxFileDeliveryState.Paused && delivery.totalBytes > 0 && !isDownloading) {
+            LinearProgressIndicator(
+                progress = { delivery.downloadedBytes.toFloat() / delivery.totalBytes },
+                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                color = c.orange,
+                trackColor = c.subtle,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FileTypeIconBadge(name: String) {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    val (bg, icon, textBadge) = when (ext) {
+        "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "svg", "avif" ->
+            Triple(Color(0xFF3B82F6), Icons.Rounded.Image, null)
+        "pdf" -> Triple(Color(0xFFEF4444), null, "PDF")
+        "xlsx", "xls", "csv", "tsv", "numbers", "ods" ->
+            Triple(Color(0xFF16A34A), Icons.Rounded.TableChart, null)
+        "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "dmg" ->
+            Triple(Color(0xFF71717A), null, "ZIP")
+        "mp4", "mov", "webm", "mkv", "avi", "m4v" ->
+            Triple(Color(0xFF2563EB), null, "MP4")
+        "mp3", "wav", "m4a", "flac", "ogg", "aac", "opus" ->
+            Triple(Color(0xFF7C3AED), null, "MP3")
+        "ts", "tsx", "js", "jsx", "py", "rs", "go", "swift", "kt", "json", "yaml", "yml", "md", "html", "css", "sh" ->
+            Triple(Color(0xFFD97706), null, "</>")
+        else -> Triple(Color(0xFF64748B), Icons.Rounded.Description, null)
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(bg),
+    ) {
+        if (textBadge != null) {
+            Text(textBadge, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+        } else if (icon != null) {
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
 private fun InboxStatusPill(
     delivery: InboxFileDeliveryState,
     downloadingProgress: Float?,
@@ -558,13 +670,14 @@ private fun InboxStatusPill(
     val c = Theme.colors
     val (label, fg, bg) = when {
         downloadingProgress != null -> Triple("下载中 ${(downloadingProgress * 100).toInt()}%", c.link, c.link.copy(alpha = 0.12f))
-        delivery is InboxFileDeliveryState.Verified -> Triple("已下载 · 已校验", c.ok, c.ok.copy(alpha = 0.12f))
+        delivery is InboxFileDeliveryState.Verified -> Triple("已保存 · 已校验", c.ok, c.ok.copy(alpha = 0.12f))
         delivery is InboxFileDeliveryState.Paused -> {
             val pct = if (delivery.totalBytes > 0) ((delivery.downloadedBytes.toDouble() / delivery.totalBytes) * 100).toInt() else 0
             Triple("断点暂停 · $pct%", c.orange, c.orange.copy(alpha = 0.14f))
         }
-        delivery is InboxFileDeliveryState.Pending -> Triple("待下载", c.link, c.link.copy(alpha = 0.12f))
-        else -> Triple("我上传的", c.ink3, c.subtle)
+        delivery is InboxFileDeliveryState.Pending -> Triple("待保存", c.link, c.link.copy(alpha = 0.12f))
+        delivery is InboxFileDeliveryState.Attachment -> Triple("聊天附件", c.ink3, c.subtle)
+        else -> Triple("我发送的", c.ink3, c.subtle)
     }
     Box(
         modifier = Modifier

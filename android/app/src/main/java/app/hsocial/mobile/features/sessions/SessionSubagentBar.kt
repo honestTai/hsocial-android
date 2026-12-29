@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Error
+import androidx.compose.material.icons.rounded.NorthEast
 import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hsocial.mobile.core.RemoteOriginRef
 import app.hsocial.mobile.core.SessionDigest
 import app.hsocial.mobile.core.SessionTone
 import app.hsocial.mobile.designsystem.AgentMark
@@ -77,13 +79,18 @@ fun SessionSubagentBar(
     parentSession: SessionDigest?,
     siblingSessions: List<SessionDigest>,
     childSessions: List<SessionDigest>,
+    remoteOrigin: RemoteOriginRef? = null,
+    canJumpToRemoteOrigin: Boolean = false,
+    onJumpToRemoteOrigin: (() -> Unit)? = null,
+    remoteLinkedSessions: List<RemoteLinkedSession> = emptyList(),
+    onOpenRemoteSession: ((String, String?, String) -> Unit)? = null,
     canReportToParent: Boolean,
     reporting: Boolean,
     onOpenSession: (String) -> Unit,
     onReportToParent: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (parentSession == null && childSessions.isEmpty()) return
+    if (parentSession == null && remoteOrigin == null && childSessions.isEmpty() && remoteLinkedSessions.isEmpty()) return
     val c = Theme.colors
     var showAllSheet by remember { mutableStateOf(false) }
     var showSiblingsMenu by remember { mutableStateOf(false) }
@@ -95,6 +102,51 @@ fun SessionSubagentBar(
             .background(c.desk)
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
+        if (parentSession == null && remoteOrigin != null) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (canJumpToRemoteOrigin) c.card else c.subtle)
+                    .border(
+                        0.6.dp,
+                        if (canJumpToRemoteOrigin) c.line else c.lineSubtle,
+                        RoundedCornerShape(8.dp),
+                    )
+                    .then(
+                        if (canJumpToRemoteOrigin && onJumpToRemoteOrigin != null) {
+                            Modifier.clickable { onJumpToRemoteOrigin() }
+                        } else Modifier,
+                    )
+                    .padding(horizontal = 10.dp),
+            ) {
+                if (canJumpToRemoteOrigin) {
+                    Icon(Icons.Rounded.NorthWest, contentDescription = null, tint = c.ink3, modifier = Modifier.size(13.dp))
+                }
+                Icon(
+                    platformDeviceIcon(remoteOrigin.platform, remoteOrigin.headless),
+                    contentDescription = null,
+                    tint = c.ink2,
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    text = if (!remoteOrigin.sessionTitle.isNullOrBlank()) {
+                        "来自 ${remoteOrigin.hostName} · ${remoteOrigin.sessionTitle}"
+                    } else {
+                        "来自 ${remoteOrigin.hostName}"
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (canJumpToRemoteOrigin) c.ink else c.ink2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 260.dp),
+                )
+            }
+        }
+
         if (parentSession != null) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -281,6 +333,49 @@ fun SessionSubagentBar(
                                 .padding(horizontal = 10.dp),
                         ) {
                             Text("+${childSessions.size - 3} 全部", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = c.ink2)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (remoteLinkedSessions.isNotEmpty() && onOpenRemoteSession != null) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                remoteLinkedSessions.forEach { rs ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.card)
+                            .border(0.6.dp, if (rs.waiting) c.lineControl else c.line, RoundedCornerShape(8.dp))
+                            .clickable { onOpenRemoteSession(rs.hostId, rs.viaHostId, rs.sessionId) }
+                            .padding(horizontal = 9.dp),
+                    ) {
+                        when {
+                            rs.waiting -> Box(Modifier.size(6.dp).clip(CircleShape).background(c.attentionDot))
+                            rs.running -> Box(Modifier.size(6.dp).clip(CircleShape).background(c.link))
+                            rs.failed -> Icon(Icons.Rounded.Error, contentDescription = null, tint = c.danger, modifier = Modifier.size(12.dp))
+                            else -> Icon(platformDeviceIcon(rs.platform, rs.headless), contentDescription = null, tint = c.ink3, modifier = Modifier.size(12.dp))
+                        }
+                        Text(rs.hostName, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 84.dp))
+                        AgentMark(rs.agentId, size = 13.dp)
+                        Text(
+                            text = rs.role?.takeIf(String::isNotBlank) ?: rs.title,
+                            fontSize = 12.sp,
+                            color = c.ink2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 120.dp),
+                        )
+                        if (!rs.waiting && !rs.running && !rs.failed) {
+                            Icon(Icons.Rounded.NorthEast, contentDescription = null, tint = c.ink3, modifier = Modifier.size(11.5.dp))
                         }
                     }
                 }

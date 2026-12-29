@@ -999,6 +999,7 @@ class HostRuntime(
             val tool = entries.lastOrNull { it.kind == EntryKind.tool }
             val text =
                 entries.lastOrNull { it.kind == EntryKind.assistant || it.kind == EntryKind.error }
+            val activeCollab = if (running) detail.activeCollab else null
             val (tone, line) =
                 when {
                     pending.isNotEmpty() -> SessionTone.waiting to pending.first().command
@@ -1006,6 +1007,7 @@ class HostRuntime(
                     running ->
                         SessionTone.running to
                             (retry?.label
+                                ?: activeCollab?.liveLine
                                 ?: tool
                                     ?.takeIf { it.status == "running" }
                                     ?.let { it.title ?: it.command }
@@ -1038,6 +1040,8 @@ class HostRuntime(
                 if (running) plan else null,
                 parentSessionId,
                 delegateRole,
+                remoteOrigin,
+                activeCollab,
             )
         }
 

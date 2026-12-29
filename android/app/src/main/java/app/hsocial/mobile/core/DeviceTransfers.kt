@@ -24,6 +24,11 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 
+enum class TransferPurpose(val wire: String) {
+    INBOX("inbox"),
+    ATTACHMENT("attachment"),
+}
+
 @Serializable
 data class InboxFile(
     val id: String,
@@ -33,9 +38,11 @@ data class InboxFile(
     val sender: String? = null,
     val canRemove: Boolean? = null,
     val incoming: Boolean? = null,
+    val purpose: String? = null,
     val createdAt: String? = null,
 ) {
-    val isIncoming: Boolean get() = incoming ?: (canRemove == false)
+    val isAttachment: Boolean get() = purpose == TransferPurpose.ATTACHMENT.wire
+    val isIncoming: Boolean get() = !isAttachment && (incoming ?: (canRemove == false))
 
     val sizeText
         get() =
@@ -60,6 +67,7 @@ sealed interface InboxFileDeliveryState {
     data class Paused(val downloadedBytes: Int, val totalBytes: Int) : InboxFileDeliveryState
     data object Pending : InboxFileDeliveryState
     data object Uploaded : InboxFileDeliveryState
+    data object Attachment : InboxFileDeliveryState
 }
 
 private val retryableTransfers = setOf("offline", "timeout", "disconnected", "network")
@@ -201,6 +209,7 @@ class TransferReceiptStore(
         receipt(hostId, file)?.let { return InboxFileDeliveryState.Verified(it.verifiedAt) }
         val size = partialBytes(hostId, file)
         if (size > 0) return InboxFileDeliveryState.Paused(size, file.size)
+        if (file.isAttachment) return InboxFileDeliveryState.Attachment
         return if (file.isIncoming) InboxFileDeliveryState.Pending else InboxFileDeliveryState.Uploaded
     }
 
@@ -296,7 +305,12 @@ class TransferClient(
         }
     }
 
-    suspend fun upload(file: File, requestId: String, progress: (Double) -> Unit = {}): InboxFile {
+    suspend fun upload(
+        file: File,
+        requestId: String,
+        purpose: TransferPurpose = TransferPurpose.INBOX,
+        progress: (Double) -> Unit = {},
+    ): InboxFile {
         if (!safeFilename(file.name)) invalid()
         val handle = RandomAccessFile(file, "r")
         var pending: String? = null
@@ -329,6 +343,7 @@ class TransferClient(
                         "mime" to mime.json,
                         "sha256" to sha.json,
                         "requestId" to requestId.json,
+                        "purpose" to purpose.wire.json,
                     )
                 val id = begin["id"]?.string ?: invalid()
                 val offset = begin["offset"]?.double ?: invalid()

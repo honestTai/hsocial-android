@@ -63,7 +63,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -788,7 +791,26 @@ private fun SessionTreeBranch(
     var childrenExpanded by remember(node.id) { mutableStateOf(node.anyDescendantRunning || node.anyDescendantNeedsYou) }
     var showAllChildren by remember(node.id) { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxWidth().padding(start = (depth * 14).dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = if (depth > 0) ((depth - 1) * 14 + 6).dp else 0.dp)
+            .then(
+                if (depth > 0) {
+                    val railColor = c.line
+                    Modifier
+                        .drawBehind {
+                            val strokeW = 1.2.dp.toPx()
+                            drawRect(
+                                color = railColor,
+                                topLeft = Offset(0f, 3.dp.toPx()),
+                                size = Size(strokeW, (size.height - 6.dp.toPx()).coerceAtLeast(0f)),
+                            )
+                        }
+                        .padding(start = 8.dp)
+                } else Modifier,
+            ),
+    ) {
         Box {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

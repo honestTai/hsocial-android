@@ -161,7 +161,7 @@ fun ReportsFilesScreen(
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            if (pending > 0) "${t.name} · $pending 待下载"
+                                            if (pending > 0) "${t.name} · $pending 待保存"
                                             else "${t.name} · ${t.routeCaption}",
                                         )
                                     },
@@ -224,7 +224,7 @@ fun ReportsFilesScreen(
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("文件互传", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.ink)
                             Text(
-                                if (totalPendingInbox > 0) "$totalPendingInbox 个新文件待下载，点击查看收件箱"
+                                if (totalPendingInbox > 0) "$totalPendingInbox 个新文件待保存，点击查看收件箱"
                                 else "选择设备，收发手机和电脑上的文件",
                                 fontSize = 12.5.sp,
                                 color = c.ink3,

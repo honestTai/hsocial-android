@@ -108,6 +108,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hsocial.mobile.app.AppModel
 import app.hsocial.mobile.app.AppRoute
+import app.hsocial.mobile.core.CollabMeta
+import app.hsocial.mobile.core.CollabTargetRef
 import app.hsocial.mobile.core.EntryKind
 import app.hsocial.mobile.core.GitBranchesState
 import app.hsocial.mobile.core.GitChangesSummary
@@ -286,6 +288,138 @@ fun SessionDetailScreen(
     }
 
     val parentSession = model.parentSession(hostId, viaHostId, detail?.parentSessionId ?: digest?.parentSessionId)
+    val remoteOrigin = detail?.remoteOrigin ?: digest?.remoteOrigin
+
+    fun resolvePeerRoute(rawHostId: String?): Pair<String, String?>? {
+        val raw = rawHostId?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        if (raw == "local" || raw == hostId) return hostId to viaHostId
+        val direct = model.targetInfo(raw, null)
+        if (direct != null && direct.viaHostId == null) return direct.hostId to null
+        val hubId = viaHostId ?: hostId
+        val via = model.targetInfo(raw, hubId)
+        if (via != null) return via.hostId to via.viaHostId
+        val any = model.targetInfo(raw, null)
+        if (any != null) return any.hostId to any.viaHostId
+        return null
+    }
+
+    fun resolveCollabSnapshot(collab: CollabMeta): ResolvedCollabSnapshot {
+        val route = if (collab.isDevice) resolvePeerRoute(collab.targetHost?.hostId) else (hostId to viaHostId)
+        val list = route?.let { (h, v) -> model.sessions(h, v) }.orEmpty()
+        val matched = when {
+            !collab.targetSessionId.isNullOrBlank() -> list.firstOrNull { it.id == collab.targetSessionId }
+            collab.isDevice && collab.action == "start_session" -> list.firstOrNull { it.remoteOrigin?.collabId == collab.id }
+            else -> null
+        }
+        val resolvedSid = collab.targetSessionId ?: matched?.id
+        val resolvedTitle = collab.targetTitle ?: matched?.title
+        val resolvedAgent = collab.targetAgentId ?: matched?.agentId
+        val liveRunning = collab.isRunning || matched?.running == true
+        var canJump = false
+        var jumpLabel: String? = null
+        if (route != null) {
+            when {
+                collab.isSessionAction && !resolvedSid.isNullOrBlank() -> {
+                    canJump = true
+                    jumpLabel = if (collab.isDevice) {
+                        if (liveRunning) "实时观看" else "前往查看"
+                    } else {
+                        if (liveRunning) "实时查看" else "查看子会话"
+                    }
+                }
+                collab.action == "schedule" -> {
+                    canJump = true
+                    jumpLabel = "查看定时"
+                }
+                collab.action == "send_attachment" -> {
+                    canJump = true
+                    jumpLabel = "查看文件"
+                }
+            }
+        }
+        return ResolvedCollabSnapshot(
+            targetHostId = route?.first,
+            targetViaHostId = route?.second,
+            sessionId = resolvedSid,
+            title = resolvedTitle,
+            agentId = resolvedAgent,
+            liveRunning = liveRunning,
+            canJump = canJump,
+            jumpLabel = jumpLabel,
+        )
+    }
+
+    fun jumpToCollab(collab: CollabMeta) {
+        val snap = resolveCollabSnapshot(collab)
+        val targetHostId = snap.targetHostId ?: return
+        when {
+            collab.isSessionAction && !snap.sessionId.isNullOrBlank() -> {
+                if (!(targetHostId == hostId && snap.sessionId == sessionId)) {
+                    onNavigate(AppRoute.Session(targetHostId, snap.targetViaHostId, snap.sessionId))
+                }
+            }
+            collab.action == "schedule" -> onNavigate(AppRoute.Schedules(targetHostId))
+            collab.action == "send_attachment" -> onNavigate(AppRoute.Files(targetHostId))
+        }
+    }
+
+    val remoteOriginRoute = remoteOrigin?.sessionId?.takeIf(String::isNotBlank)?.let { sid ->
+        resolvePeerRoute(remoteOrigin.hostId)?.let { (h, v) -> Triple(h, v, sid) }
+    }
+
+    val activeRunningCollabs = if (running) {
+        val seen = LinkedHashMap<String, CollabMeta>()
+        detail?.collabs.orEmpty().filter { it.isRunning }.forEach { seen[it.id] = it }
+        detail?.entries.orEmpty().asReversed().takeWhile { it.kind != EntryKind.user }.forEach { e ->
+            val cm = e.collab
+            if (e.kind == EntryKind.tool && cm != null && cm.isRunning && cm.id !in seen) seen[cm.id] = cm
+        }
+        seen.values.toList()
+    } else emptyList()
+
+    val leadRunningCollab = activeRunningCollabs.lastOrNull { it.isDevice } ?: activeRunningCollabs.lastOrNull()
+
+    val remoteLinkedSessions = run {
+        val byKey = LinkedHashMap<String, RemoteLinkedSession>()
+        detail?.collabs.orEmpty().filter { it.isDevice && it.isSessionAction && it.action != "stop_session" }.forEach { cm ->
+            val snap = resolveCollabSnapshot(cm)
+            val th = snap.targetHostId ?: return@forEach
+            val tsid = snap.sessionId ?: return@forEach
+            if (th == hostId) return@forEach
+            val td = model.sessionDigest(th, snap.targetViaHostId, tsid)
+            val item = RemoteLinkedSession(
+                hostId = th,
+                viaHostId = snap.targetViaHostId,
+                hostName = cm.targetHost?.hostName ?: model.targetInfo(th, snap.targetViaHostId)?.name ?: th,
+                platform = cm.targetHost?.platform,
+                headless = cm.targetHost?.headless,
+                sessionId = tsid,
+                title = snap.title ?: td?.title ?: cm.role ?: tsid,
+                agentId = snap.agentId ?: td?.agentId ?: "codex",
+                role = cm.role ?: td?.delegateRole,
+                running = snap.liveRunning,
+                waiting = td?.needsYou == true,
+                failed = cm.isError || td?.tone?.name == "failed",
+                updatedAt = td?.updatedAt ?: cm.finishedAt ?: cm.startedAt,
+            )
+            val prev = byKey[item.id]
+            if (prev == null || item.running || item.updatedAt >= prev.updatedAt) byKey[item.id] = item
+        }
+        byKey.values.sortedWith(
+            compareBy<RemoteLinkedSession>({ if (it.waiting) 0 else if (it.running) 1 else if (it.failed) 2 else 3 })
+                .thenByDescending { it.updatedAt },
+        )
+    }
+
+    val collabSnapshots = buildMap<String, ResolvedCollabSnapshot> {
+        detail?.collabs.orEmpty().forEach { put(it.id, resolveCollabSnapshot(it)) }
+        detail?.entries.orEmpty().forEach { e ->
+            val cm = e.collab
+            if (e.kind == EntryKind.tool && cm != null && cm.id !in this) {
+                put(cm.id, resolveCollabSnapshot(cm))
+            }
+        }
+    }
     val childSessions = model.childSessions(hostId, viaHostId, sessionId)
     val siblingSessions = parentSession?.let { model.childSessions(hostId, viaHostId, it.id) }.orEmpty()
     val lastAssistantSummary = entries.lastOrNull { it.kind == EntryKind.assistant && !it.text.isNullOrBlank() }?.text
@@ -595,13 +729,20 @@ fun SessionDetailScreen(
             }
         }
 
-        // 子智能体导航条
+        // 子智能体与跨设备协作导航条
         SessionSubagentBar(
             currentSessionId = sessionId,
             currentRole = detail?.delegateRole ?: digest?.delegateRole,
             parentSession = parentSession,
             siblingSessions = siblingSessions,
             childSessions = childSessions,
+            remoteOrigin = remoteOrigin,
+            canJumpToRemoteOrigin = remoteOriginRoute != null,
+            onJumpToRemoteOrigin = remoteOriginRoute?.let { (h, v, sid) ->
+                { onNavigate(AppRoute.Session(h, v, sid)) }
+            },
+            remoteLinkedSessions = remoteLinkedSessions,
+            onOpenRemoteSession = { th, tv, tsid -> onNavigate(AppRoute.Session(th, tv, tsid)) },
             canReportToParent = canReportToParent,
             reporting = reportingParent,
             onOpenSession = { sid -> onNavigate(AppRoute.Session(hostId, viaHostId, sid)) },
@@ -809,8 +950,15 @@ fun SessionDetailScreen(
                                 hostId = hostId,
                                 viaHostId = viaHostId,
                                 turn = turn,
+                                collabSnapshots = collabSnapshots,
                                 onSelectText = { selectableText = it },
                                 onOpenFile = { link -> onNavigate(AppRoute.File(hostId, viaHostId, link.path, link.name)) },
+                                onJumpCollab = { cm -> jumpToCollab(cm) },
+                                onOpenWatchTarget = { wt ->
+                                    val route = wt.hostId?.takeIf { it.isNotBlank() && it != "local" && it != hostId }?.let { resolvePeerRoute(it) }
+                                    if (route != null) onNavigate(AppRoute.Session(route.first, route.second, wt.sessionId))
+                                    else onNavigate(AppRoute.Session(hostId, viaHostId, wt.sessionId))
+                                },
                             )
                         }
 
@@ -912,6 +1060,16 @@ fun SessionDetailScreen(
                 )
             }
             else -> {
+                // 实时跨设备 / 多智能体协作状态条
+                leadRunningCollab?.let { lead ->
+                    CollabLiveDock(
+                        collab = lead,
+                        parallelCount = activeRunningCollabs.size,
+                        snapshot = collabSnapshots[lead.id],
+                        onJump = { jumpToCollab(lead) },
+                    )
+                }
+
                 // 等待子智能体横幅
                 detail?.watch?.let { watch ->
                     Column(
@@ -1240,15 +1398,48 @@ private fun SessionTurnView(
     hostId: String,
     viaHostId: String?,
     turn: SessionTurn,
+    collabSnapshots: Map<String, ResolvedCollabSnapshot>,
     onSelectText: (String) -> Unit,
     onOpenFile: (ArtifactLink) -> Unit,
+    onJumpCollab: (CollabMeta) -> Unit,
+    onOpenWatchTarget: (CollabTargetRef) -> Unit,
 ) {
     val c = Theme.colors
     val clipboard = LocalClipboardManager.current
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-        turn.blocks.forEach { block ->
-            when (block) {
+        val rendered = remember(turn.blocks) {
+            val out = ArrayList<Any>(turn.blocks.size)
+            val richBuf = ArrayList<SessionEntry>()
+            fun flushRich() {
+                if (richBuf.isNotEmpty()) {
+                    out.add(richBuf.toList())
+                    richBuf.clear()
+                }
+            }
+            for (b in turn.blocks) {
+                if (b is ThreadBlock.Collab && b.entry.collab?.isRichAction == true) {
+                    richBuf.add(b.entry)
+                } else {
+                    flushRich()
+                    out.add(b)
+                }
+            }
+            flushRich()
+            out
+        }
+        rendered.forEach { item ->
+            if (item is List<*>) {
+                @Suppress("UNCHECKED_CAST")
+                CollabRelayGroup(
+                    entries = item as List<SessionEntry>,
+                    collabSnapshots = collabSnapshots,
+                    onJump = onJumpCollab,
+                    onOpenWatchTarget = onOpenWatchTarget,
+                )
+                return@forEach
+            }
+            when (val block = item as ThreadBlock) {
                 is ThreadBlock.User -> {
                     val e = block.entry
                     val autoLabel = when (e.auto) {
@@ -1345,6 +1536,22 @@ private fun SessionTurnView(
                     WorkGroupView(entries = block.entries)
                 }
 
+                is ThreadBlock.Collab -> {
+                    val collab = block.entry.collab
+                    if (collab != null) {
+                        if (collab.isRichAction) {
+                            CollabRelayGroup(
+                                entries = listOf(block.entry),
+                                collabSnapshots = collabSnapshots,
+                                onJump = onJumpCollab,
+                                onOpenWatchTarget = onOpenWatchTarget,
+                            )
+                        } else {
+                            CollabProbePill(collab = collab)
+                        }
+                    }
+                }
+
                 is ThreadBlock.AnsweredPermission -> {
                     val allowed = block.entry.status == "approved" || block.entry.status == "allowed"
                     Row(
@@ -1382,76 +1589,159 @@ private fun SessionTurnView(
 private fun WorkGroupView(entries: List<SessionEntry>) {
     val c = Theme.colors
     var expanded by remember { mutableStateOf(false) }
-    val runningTool = entries.lastOrNull { it.kind == EntryKind.tool && it.status == "running" }
-    val failedCount = entries.count { it.kind == EntryKind.tool && it.status == "failed" }
-    val totalDurationMs = entries.sumOf { it.durationMs ?: 0.0 }
+    val tools = remember(entries) { entries.filter { it.kind == EntryKind.tool } }
+    val runningTools = remember(tools) { tools.filter { it.status == "running" } }
+    val failedCount = remember(tools) { tools.count { it.status == "failed" || it.status == "error" } }
+    val totalDurationMs = remember(tools) { tools.sumOf { it.durationMs ?: 0.0 } }
     val summary = when {
-        runningTool != null -> "正在${runningTool.title?.ifBlank { null } ?: "执行工具"}…"
-        totalDurationMs > 0 -> String.format(Locale.US, "已处理 %.1fs · %d 步", totalDurationMs / 1000.0, entries.size)
-        else -> "已思考 · ${entries.size} 步"
+        tools.isEmpty() -> "已思考 · ${entries.size} 步"
+        runningTools.isNotEmpty() -> "正在处理 · ${tools.size} 步"
+        totalDurationMs >= 1000.0 -> String.format(Locale.US, "已执行 %d 步 · %.1fs", tools.size, totalDurationMs / 1000.0)
+        else -> "已执行 ${tools.size} 步"
     }
+    val shape = RoundedCornerShape(12.dp)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(c.subtle)
-            .padding(horizontal = 11.dp, vertical = 8.dp),
+            .clip(shape)
+            .background(c.card)
+            .border(0.6.dp, c.line, shape),
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 11.dp, vertical = 9.dp),
         ) {
-            Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(16.dp))
-            Icon(Icons.Rounded.Terminal, contentDescription = null, tint = c.ink3, modifier = Modifier.size(15.dp))
-            Text(summary, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = c.workText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (failedCount > 0) Text("$failedCount 失败", fontSize = 11.5.sp, color = c.dangerText)
-            if (runningTool != null) TypingDots(dotSize = 2.8.dp)
+            Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ChevronRight, contentDescription = null, tint = c.faint, modifier = Modifier.size(15.dp))
+            if (tools.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    tools.take(3).forEach { t ->
+                        val rt = remember(t.title, t.command) { ToolRuntimeKind.detect(t.title, t.command) }
+                        ToolRuntimeTile(
+                            runtime = rt,
+                            loading = t.status == "running",
+                            failed = t.status == "failed" || t.status == "error",
+                            size = 20.dp,
+                        )
+                    }
+                }
+            }
+            Text(summary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            when {
+                runningTools.isNotEmpty() -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TypingDots(dotSize = 2.4.dp)
+                    Text("${runningTools.size} 项执行中", fontSize = 11.sp, color = c.ink3)
+                }
+                failedCount > 0 -> Text("$failedCount 失败", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = c.danger)
+                else -> Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(15.dp).clip(CircleShape).background(c.okTint),
+                ) {
+                    Icon(Icons.Rounded.Check, contentDescription = null, tint = c.ok, modifier = Modifier.size(10.dp))
+                }
+            }
         }
-        if (expanded) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                entries.forEach { e ->
-                    when (e.kind) {
-                        EntryKind.thought, EntryKind.assistant -> {
-                            Text(e.text.orEmpty(), fontSize = 13.sp, lineHeight = 18.sp, color = c.workText)
-                        }
-                        EntryKind.tool -> {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.card).padding(9.dp),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Icon(
-                                        imageVector = if (e.status == "failed") Icons.Rounded.Error else Icons.Rounded.CheckCircle,
-                                        contentDescription = null,
-                                        tint = if (e.status == "failed") c.danger else if (e.status == "running") c.orange else c.ok,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(e.title ?: "工具", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = c.ink, modifier = Modifier.weight(1f))
-                                    e.durationMs?.takeIf { it > 0 }?.let { ms ->
-                                        Text(String.format(Locale.US, "%.1fs", ms / 1000.0), fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = c.ink3)
+
+        // 折叠态始终露出正在运行的步骤，展开态展示全部步骤
+        val visible = if (expanded) entries else runningTools
+        visible.forEach { e ->
+            HorizontalDivider(thickness = 0.5.dp, color = c.lineSubtle)
+            when (e.kind) {
+                EntryKind.thought, EntryKind.assistant -> {
+                    Text(
+                        text = e.text.orEmpty(),
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        color = c.ink3,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+                EntryKind.tool -> {
+                    val rt = remember(e.title, e.command) { ToolRuntimeKind.detect(e.title, e.command) }
+                    val isRunning = e.status == "running"
+                    val isFailed = e.status == "failed" || e.status == "error"
+                    val label = e.command?.takeIf(String::isNotBlank) ?: e.title ?: "工具调用"
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 8.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ToolRuntimeTile(runtime = rt, loading = isRunning, failed = isFailed, size = 22.dp)
+                                Text(rt.verbLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (isFailed) c.danger else c.ink)
+                                Text(
+                                    text = label,
+                                    fontSize = 11.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = if (isFailed) c.dangerText else c.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(c.subtle)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                                when {
+                                    isRunning -> TypingDots(dotSize = 2.2.dp)
+                                    isFailed -> Text("失败", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = c.danger)
+                                    else -> {
+                                        e.durationMs?.takeIf { it >= 500.0 }?.let { ms ->
+                                            Text(String.format(Locale.US, "%.1fs", ms / 1000.0), fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = c.faint)
+                                        }
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.size(14.dp).clip(CircleShape).background(c.okTint),
+                                        ) {
+                                            Icon(Icons.Rounded.Check, contentDescription = null, tint = c.ok, modifier = Modifier.size(9.5.dp))
+                                        }
                                     }
                                 }
+                            }
+                            if (expanded) {
                                 if (!e.command.isNullOrBlank()) {
-                                    Text(e.command, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = c.ink2, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = "$ ${e.command}",
+                                        fontSize = 11.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = c.ink2,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(c.codeBlock)
+                                            .border(0.5.dp, c.lineSubtle, RoundedCornerShape(8.dp))
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    )
                                 }
                                 if (!e.output.isNullOrBlank()) {
                                     Text(
                                         text = e.output,
                                         fontSize = 11.5.sp,
                                         fontFamily = FontFamily.Monospace,
-                                        color = c.ink3,
-                                        maxLines = 5,
+                                        color = if (isFailed) c.dangerText else c.ink3,
+                                        maxLines = 6,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(c.codeBlock).padding(7.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(c.codeBlock)
+                                            .padding(8.dp),
                                     )
                                 }
                             }
                         }
-                        else -> Unit
+                        if (isRunning) {
+                            SubtleBottomShimmer(color = rt.ringColorA, modifier = Modifier.align(Alignment.BottomCenter))
+                        }
                     }
                 }
+                else -> Unit
             }
         }
     }

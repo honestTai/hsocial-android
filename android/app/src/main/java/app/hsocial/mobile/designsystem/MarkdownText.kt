@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -239,7 +240,40 @@ object MarkdownCache {
         return parsed
     }
 
-    fun parseInline(text: String, colors: HsocialColors): AnnotatedString {
+    /** Converts `<br>`, `<br/>`, `<br />` outside inline code spans into actual line breaks (`\n`). */
+    fun normalizeBrTags(raw: String): String {
+        if ('<' !in raw) return raw
+        val out = StringBuilder(raw.length)
+        var inCode = false
+        var i = 0
+        val n = raw.length
+        while (i < n) {
+            val ch = raw[i]
+            if (ch == '`') {
+                inCode = !inCode
+                out.append(ch)
+                i += 1
+                continue
+            }
+            if (!inCode && ch == '<') {
+                val close = raw.indexOf('>', i + 1)
+                if (close > i) {
+                    val tag = raw.substring(i, close + 1).trim().lowercase()
+                    if (tag == "<br>" || tag == "<br/>" || tag == "<br />") {
+                        out.append('\n')
+                        i = close + 1
+                        continue
+                    }
+                }
+            }
+            out.append(ch)
+            i += 1
+        }
+        return out.toString()
+    }
+
+    fun parseInline(rawText: String, colors: HsocialColors, inTable: Boolean = false): AnnotatedString {
+        val text = normalizeBrTags(rawText)
         if (!text.contains('*') && !text.contains('`') && !text.contains('[') && !text.contains('_') && !text.contains('~')) {
             return AnnotatedString(text)
         }
@@ -256,10 +290,10 @@ object MarkdownCache {
                             append(text.substring(i + 1, end))
                             addStyle(
                                 SpanStyle(
-                                    color = colors.inlineCodeText,
-                                    background = colors.inlineCodeBg,
+                                    color = if (inTable) colors.ink else colors.inlineCodeText,
+                                    background = if (inTable) colors.subtle else colors.inlineCodeBg,
                                     fontFamily = FontFamily.Monospace,
-                                    fontSize = 13.5.sp,
+                                    fontSize = if (inTable) 12.sp else 13.5.sp,
                                 ),
                                 start,
                                 length,
@@ -273,7 +307,7 @@ object MarkdownCache {
                         val end = text.indexOf("**", i + 2)
                         if (end > i + 2) {
                             val start = length
-                            append(parseInline(text.substring(i + 2, end), colors))
+                            append(parseInline(text.substring(i + 2, end), colors, inTable))
                             addStyle(SpanStyle(fontWeight = FontWeight.SemiBold), start, length)
                             i = end + 2
                             continue
@@ -496,15 +530,25 @@ private fun MarkdownBlockRow(block: MarkdownBlock) {
             val colCount = displayRows.maxOfOrNull { it.size } ?: 0
             val colWidths = remember(displayRows) {
                 (0 until colCount).map { col ->
-                    val maxUnits = displayRows.maxOfOrNull { row ->
-                        val cell = row.getOrElse(col) { "" }
-                        var units = 0f
-                        for (ch in cell) {
-                            units += if (ch.code > 0x7F) 1.0f else 0.56f
+                    var maxUnits = 0f
+                    var hasLongPath = false
+                    for (row in displayRows.take(40)) {
+                        val clean = MarkdownCache.normalizeBrTags(row.getOrElse(col) { "" })
+                        for (line in clean.split('\n')) {
+                            var units = 0f
+                            for (ch in line) {
+                                units += if (ch.code > 0x7F) 1.9f else 1.0f
+                            }
+                            if (units > maxUnits) maxUnits = units
+                            if ('/' in line && line.length >= 18) hasLongPath = true
                         }
-                        units
-                    } ?: 4f
-                    (maxUnits * 13.5f + 14f).coerceIn(44f, 188f).dp
+                    }
+                    if (!hasLongPath && maxUnits <= 26f) {
+                        // Protect CJK label columns (e.g. "级别: 用户态（可操作）") from squeezing vertically
+                        (maxUnits * 7.2f + 22f).coerceIn(92f, 148f).dp
+                    } else {
+                        (maxUnits * 6.8f + 20f).coerceIn(150f, 232f).dp
+                    }
                 }
             }
             val shape = RoundedCornerShape(12.dp)
@@ -513,28 +557,38 @@ private fun MarkdownBlockRow(block: MarkdownBlock) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(shape)
-                        .background(c.codeBlock, shape)
-                        .border(0.5.dp, c.lineSubtle, shape)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                        .background(c.card, shape)
+                        .border(0.6.dp, c.line, shape)
+                        .horizontalScroll(rememberScrollState()),
                 ) {
                     displayRows.forEachIndexed { r, row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier
+                                .background(if (r == 0) c.subtle.copy(alpha = 0.6f) else Color.Transparent)
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                        ) {
                             for (col in 0 until colCount) {
-                                val cell = row.getOrElse(col) { "" }
+                                val cell = row.getOrElse(col) { "—" }
                                 Text(
-                                    text = remember(cell, c.isDark) { MarkdownCache.parseInline(cell, c) },
-                                    fontSize = 13.sp,
-                                    fontWeight = if (r == 0) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (r == 0) c.ink else c.prose,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis,
+                                    text = remember(cell, c.isDark) { MarkdownCache.parseInline(cell, c, inTable = true) },
+                                    fontSize = if (r == 0) 12.sp else 12.5.sp,
+                                    lineHeight = 19.sp,
+                                    fontWeight = when {
+                                        r == 0 -> FontWeight.SemiBold
+                                        col == 0 -> FontWeight.Medium
+                                        else -> FontWeight.Normal
+                                    },
+                                    color = when {
+                                        r == 0 -> c.ink3
+                                        col == 0 -> c.ink
+                                        else -> c.prose
+                                    },
                                     modifier = Modifier.width(colWidths[col]),
                                 )
                             }
                         }
-                        if (r == 0) {
+                        if (r < displayRows.lastIndex) {
                             HorizontalDivider(thickness = 0.5.dp, color = c.lineSubtle)
                         }
                     }

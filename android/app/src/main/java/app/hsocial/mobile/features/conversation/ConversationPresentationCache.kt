@@ -75,6 +75,12 @@ sealed interface ThreadBlock {
             get() = entries.any { it.kind == EntryKind.tool && it.status == "running" }
     }
 
+    data class Collab(val entry: SessionEntry) : ThreadBlock {
+        override val id get() = "c:${entry.id}"
+        override val showsActivity: Boolean
+            get() = entry.collab?.isRunning == true || entry.status == "running"
+    }
+
     data class AnsweredPermission(val entry: SessionEntry) : ThreadBlock {
         override val id get() = "p:${entry.id}"
     }
@@ -104,8 +110,16 @@ sealed interface ThreadBlock {
                         flushWork()
                         out.add(User(entry))
                     }
-                    EntryKind.thought, EntryKind.tool -> {
+                    EntryKind.thought -> {
                         work.add(entry)
+                    }
+                    EntryKind.tool -> {
+                        if (entry.collab != null) {
+                            flushWork()
+                            out.add(Collab(entry))
+                        } else {
+                            work.add(entry)
+                        }
                     }
                     EntryKind.assistant -> {
                         val hasLaterWork = entries.subList(idx + 1, entries.size)

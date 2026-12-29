@@ -352,6 +352,8 @@ data class SessionDigest(
     var plan: JSONValue? = null,
     var parentSessionId: String? = null,
     var delegateRole: String? = null,
+    var remoteOrigin: RemoteOriginRef? = null,
+    var activeCollab: ActiveCollabSummary? = null,
 ) {
     val openQuestions get() = questionCount ?: 0
     val needsYou get() = pending.isNotEmpty() || openQuestions > 0
@@ -466,6 +468,158 @@ data class AgentQuestion(
 }
 
 @Serializable
+data class CollabHostRef(
+    val hostId: String,
+    val hostName: String,
+    val platform: String? = null,
+    val headless: Boolean? = null,
+) {
+    val isServer get() = headless == true || platform.equals("linux", ignoreCase = true)
+    val isMac get() = platform.equals("darwin", ignoreCase = true) || platform.equals("macos", ignoreCase = true)
+}
+
+@Serializable
+data class CollabTargetRef(
+    val sessionId: String,
+    val title: String,
+    val agentId: String? = null,
+    val hostId: String? = null,
+    val hostName: String? = null,
+)
+
+@Serializable
+data class CollabMeta(
+    val id: String,
+    val scope: String,
+    val action: String,
+    val direction: String,
+    val status: String,
+    val sourceHost: CollabHostRef,
+    val targetHost: CollabHostRef? = null,
+    val sourceAgentId: String? = null,
+    val targetAgentId: String? = null,
+    val targetModelId: String? = null,
+    val targetSessionId: String? = null,
+    val targetTitle: String? = null,
+    val role: String? = null,
+    val summary: String? = null,
+    val targets: List<CollabTargetRef>? = null,
+    val startedAt: String,
+    val finishedAt: String? = null,
+    val durationMs: Double? = null,
+    val error: String? = null,
+    val toolEntryId: String? = null,
+) {
+    val isDevice get() = scope == "device"
+    val isRunning get() = status == "running"
+    val isError get() = status == "error"
+    val isRichAction get() = action in setOf(
+        "start_session", "send_message", "get_session", "watch_sessions",
+        "stop_session", "archive_session", "send_attachment", "schedule", "connect_provider",
+    )
+    val isSessionAction get() = action in setOf("start_session", "send_message", "get_session", "stop_session")
+
+    val actionLabel: String get() {
+        val hostLabel = targetHost?.hostName ?: "远端设备"
+        if (isError) return if (isDevice) "与「$hostLabel」协作未完成" else "子智能体协作未完成"
+        return when (action) {
+            "start_session" -> if (isDevice) {
+                if (isRunning) "正在向「$hostLabel」派发任务" else "已在「$hostLabel」执行任务"
+            } else {
+                if (isRunning) "正在委派子智能体执行" else "子智能体已完成协作"
+            }
+            "send_message" -> if (isDevice) {
+                if (isRunning) "正在向「$hostLabel」发送协作消息" else "已与「$hostLabel」完成消息交互"
+            } else {
+                if (isRunning) "正在向子智能体发送指令" else "已与子智能体完成接力"
+            }
+            "get_session" -> if (isDevice) {
+                if (isRunning) "正在接收「$hostLabel」执行结果" else "已接收「$hostLabel」执行结果"
+            } else {
+                if (isRunning) "正在等待子智能体回报" else "已收回子智能体结论"
+            }
+            "watch_sessions" -> "已挂载子智能体完成后自动继续"
+            "stop_session" -> if (isDevice) "已停止「$hostLabel」上的会话" else "已停止子智能体会话"
+            "archive_session" -> if (isDevice) "已归档「$hostLabel」上的会话" else "已归档子智能体会话"
+            "send_attachment" -> if (isRunning) "正在向「$hostLabel」跨设备传输文件" else "已传输文件到「$hostLabel」"
+            "schedule" -> if (isRunning) "正在「$hostLabel」配置定时任务" else "已在「$hostLabel」同步定时任务"
+            "connect_provider" -> if (isRunning) "正在为「$hostLabel」配置模型供应商" else "已为「$hostLabel」配置模型供应商"
+            "list_targets" -> if (isRunning) "正在探测在线配对设备" else "已确认在线配对设备"
+            "list_agents" -> if (isDevice) {
+                if (isRunning) "正在查询「$hostLabel」可用智能体" else "已获取「$hostLabel」可用智能体"
+            } else "已查看可用智能体"
+            "list_workspace" -> if (isDevice) {
+                if (isRunning) "正在查看「$hostLabel」项目与工具" else "已读取「$hostLabel」项目与工具"
+            } else "已查看本地工作区"
+            "list_sessions" -> if (isDevice) {
+                if (isRunning) "正在获取「$hostLabel」会话列表" else "已获取「$hostLabel」会话列表"
+            } else "已查看会话列表"
+            else -> if (isDevice) "跨设备协作" else "子智能体协作"
+        }
+    }
+
+    val formattedDuration: String? get() {
+        val ms = durationMs ?: return null
+        if (ms < 500.0) return null
+        if (ms < 10_000.0) return String.format(java.util.Locale.US, "%.1fs", ms / 1000.0)
+        val sec = (ms / 1000.0).toInt()
+        return if (sec < 60) "${sec}s" else "${sec / 60}分${sec % 60}秒"
+    }
+
+    companion object {
+        fun shortAgentName(agentId: String?): String = when (agentId?.trim()?.lowercase()) {
+            "codex" -> "Codex"
+            "claude", "claude-code" -> "Claude"
+            "antigravity" -> "Antigravity"
+            "gemini" -> "Gemini"
+            "kimi" -> "Kimi"
+            "opencode" -> "OpenCode"
+            "qwen" -> "Qwen"
+            else -> agentId?.takeIf(String::isNotBlank)?.take(18) ?: "Agent"
+        }
+    }
+}
+
+@Serializable
+data class RemoteOriginRef(
+    val hostId: String,
+    val hostName: String,
+    val platform: String? = null,
+    val headless: Boolean? = null,
+    val sessionId: String? = null,
+    val sessionTitle: String? = null,
+    val agentId: String? = null,
+    val collabId: String? = null,
+) {
+    val isServer get() = headless == true || platform.equals("linux", ignoreCase = true)
+    val isMac get() = platform.equals("darwin", ignoreCase = true) || platform.equals("macos", ignoreCase = true)
+}
+
+@Serializable
+data class ActiveCollabSummary(
+    val id: String,
+    val scope: String,
+    val action: String,
+    val direction: String,
+    val targetHostId: String? = null,
+    val targetHostName: String? = null,
+    val targetPlatform: String? = null,
+    val targetAgentId: String? = null,
+    val targetSessionId: String? = null,
+    val targetTitle: String? = null,
+    val role: String? = null,
+    val startedAt: String,
+) {
+    val liveLine: String get() {
+        val who = if (scope == "agent") "子智能体" else targetHostName?.takeIf(String::isNotBlank)?.let { "「$it」" } ?: "其他设备"
+        if (action == "send_attachment") return "正在向${who}发送文件"
+        if (action == "list_targets") return "正在查看在线设备"
+        val label = role?.takeIf(String::isNotBlank) ?: targetTitle?.takeIf(String::isNotBlank) ?: ""
+        return "正在与${who}协作" + if (label.isEmpty()) "" else " · $label"
+    }
+}
+
+@Serializable
 data class SessionEntry(
     val id: String,
     var attachments: List<Attachment>? = null,
@@ -483,6 +637,7 @@ data class SessionEntry(
     val output: String? = null,
     val durationMs: Double? = null,
     val datasetIds: List<String>? = null,
+    val collab: CollabMeta? = null,
     var message: String? = null,
     var questions: List<AgentQuestion>? = null,
     var answers: Map<String, JSONValue>? = null,
@@ -561,7 +716,26 @@ data class SessionDetail(
     var parentSessionId: String? = null,
     var delegateRole: String? = null,
     var watch: SessionWatch? = null,
+    var collabs: List<CollabMeta>? = null,
+    var remoteOrigin: RemoteOriginRef? = null,
 ) {
+    val activeCollab: ActiveCollabSummary?
+        get() = collabs?.lastOrNull { it.isRunning }?.let { c ->
+            ActiveCollabSummary(
+                id = c.id,
+                scope = c.scope,
+                action = c.action,
+                direction = c.direction,
+                targetHostId = c.targetHost?.hostId,
+                targetHostName = c.targetHost?.hostName,
+                targetPlatform = c.targetHost?.platform,
+                targetAgentId = c.targetAgentId,
+                targetSessionId = c.targetSessionId,
+                targetTitle = c.targetTitle,
+                role = c.role,
+                startedAt = c.startedAt,
+            )
+        }
     data class PlanStep(
         val index: Int,
         val content: String,

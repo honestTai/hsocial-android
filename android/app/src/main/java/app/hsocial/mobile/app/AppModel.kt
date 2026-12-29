@@ -788,7 +788,7 @@ class AppModel(
         rt.onInboxUpdated = { files, notify ->
             if (notify && runtime(rt.id) === rt) {
                 val count = transferReceipts.takeNewIncoming(rt.id, files)
-                if (count > 0) showToast("tray.and.arrow.down", "「${rt.host.name}」有 ${count} 个新文件待下载，可在「文件互传」中查看")
+                if (count > 0) showToast("tray.and.arrow.down", "「${rt.host.name}」有 ${count} 个新文件待保存，可在「文件互传」中查看")
             }
         }
         rt.onNotificationEvent = { prev, next ->

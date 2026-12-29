@@ -1192,7 +1192,7 @@ private fun QuickTilesGrid(
             QuickTile(
                 title = "互传",
                 icon = Icons.Rounded.SwapVert,
-                detail = if (pendingInbox > 0) "$pendingInbox 个待下载" else "收发文件",
+                detail = if (pendingInbox > 0) "$pendingInbox 个待保存" else "收发文件",
                 dot = pendingInbox > 0,
                 enabled = target.usable,
                 onClick = onOpenInbox,
