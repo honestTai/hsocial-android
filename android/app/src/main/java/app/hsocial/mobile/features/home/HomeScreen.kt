@@ -36,12 +36,12 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SubdirectoryArrowRight
 import androidx.compose.material.icons.rounded.WifiOff
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -87,14 +87,15 @@ import app.hsocial.mobile.core.SessionDigest
 import app.hsocial.mobile.core.SessionTone
 import app.hsocial.mobile.core.SessionTreeNode
 import app.hsocial.mobile.core.relay.ConnectionState
-import app.hsocial.mobile.designsystem.AgentMark
+import app.hsocial.mobile.designsystem.AgentDisc
 import app.hsocial.mobile.designsystem.Format
 import app.hsocial.mobile.designsystem.GlassCircleButton
 import app.hsocial.mobile.designsystem.HostGlyph
 import app.hsocial.mobile.designsystem.QuietButton
 import app.hsocial.mobile.designsystem.SolidPrimaryButton
+import app.hsocial.mobile.designsystem.SquareSpinner
 import app.hsocial.mobile.designsystem.Theme
-import app.hsocial.mobile.designsystem.TypingDots
+import app.hsocial.mobile.designsystem.hsocialOrbitColor
 import app.hsocial.mobile.designsystem.surfaceCard
 import kotlinx.coroutines.launch
 
@@ -176,6 +177,16 @@ fun HomeScreen(
             Text("对话", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = c.ink)
             Spacer(Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                val liveActiveCount = remember(targets, uiTick) {
+                    model.liveTopology().liveTotalBeforeFilters
+                }
+                GlassCircleButton(
+                    icon = Icons.Rounded.Hub,
+                    contentDescription = "实时拓扑",
+                    size = 40.dp,
+                    badgeCount = liveActiveCount,
+                    onClick = { onNavigate(AppRoute.LiveTopology) },
+                )
                 GlassCircleButton(
                     icon = Icons.Rounded.Search,
                     contentDescription = "搜索",
@@ -542,7 +553,7 @@ private fun DeviceTreeCard(
                     Text(parts.joinToString(" · "), fontSize = 12.sp, color = c.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (!open) ActivityLabel(waiting = waitingTotal, running = runningTotal)
+            if (!open) ActivityLabel(waiting = waitingTotal, running = runningTotal, remote = target.isProxied)
             if (expandable) DisclosureChevron(open = open)
         }
 
@@ -590,7 +601,7 @@ private fun DeviceTreeCard(
                             Text(countLabel, fontSize = 11.5.sp, color = c.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    if (!folderOpen) ActivityLabel(waiting = folder.waitingCount, running = folder.runningCount)
+                    if (!folderOpen) ActivityLabel(waiting = folder.waitingCount, running = folder.runningCount, remote = target.isProxied)
                     val canNew = target.usable && folder.available
                     Box(
                         contentAlignment = Alignment.Center,
@@ -672,7 +683,7 @@ private fun DeviceTreeCard(
                             )
                         }
                         target.usable -> {
-                            CircularProgressIndicator(strokeWidth = 1.8.dp, color = c.ink3, modifier = Modifier.size(14.dp))
+                            SquareSpinner(size = 14.dp, remote = target.isProxied)
                             Text("正在读取文件夹…", fontSize = 12.5.sp, color = c.ink3)
                         }
                         else -> {
@@ -723,7 +734,7 @@ private fun ScheduledDeviceTreeCard(
                 val status = if (target.online) "" else "${target.transportLabel} · "
                 Text("$status${groups.size} 个定时任务 · ${sessions.size} 次会话", fontSize = 12.sp, color = c.ink3)
             }
-            if (!open) ActivityLabel(waiting = waiting, running = running)
+            if (!open) ActivityLabel(waiting = waiting, running = running, remote = target.isProxied)
             DisclosureChevron(open = open)
         }
 
@@ -828,7 +839,15 @@ private fun SessionTreeBranch(
                 if (depth > 0) {
                     Icon(Icons.Rounded.SubdirectoryArrowRight, contentDescription = null, tint = c.faint, modifier = Modifier.size(13.dp))
                 }
-                AgentMark(s.agentId, size = if (depth > 0) 14.5.dp else 17.dp)
+                AgentDisc(
+                    agentId = s.agentId,
+                    size = if (depth > 0) 22.dp else 26.dp,
+                    waiting = s.needsYou,
+                    running = s.running,
+                    failed = s.tone == SessionTone.failed,
+                    remote = target.isProxied,
+                    cutoutColor = c.card,
+                )
                 Text(
                     text = s.title.ifBlank { "未命名对话" },
                     fontSize = if (depth > 0) 13.5.sp else 14.5.sp,
@@ -862,10 +881,14 @@ private fun SessionTreeBranch(
                         fontWeight = FontWeight.SemiBold,
                         color = c.attentionText,
                     )
-                    s.running -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TypingDots(dotSize = 2.8.dp)
+                    s.running -> {
                         val p = s.planProgress
-                        Text(if (p != null) "${p.done}/${p.total} 步骤" else "运行中", fontSize = 11.5.sp, color = c.attentionText)
+                        Text(
+                            text = if (p != null) "${p.done}/${p.total} 步骤" else "运行中",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (target.isProxied) hsocialOrbitColor(remote = true) else c.attentionText,
+                        )
                     }
                     s.tone == SessionTone.failed -> Text("失败", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = c.dangerText)
                     else -> Text(Format.relative(s.updatedAt), fontSize = 11.5.sp, color = c.ink3)
@@ -928,16 +951,21 @@ private fun SessionTreeBranch(
 }
 
 @Composable
-private fun ActivityLabel(waiting: Int, running: Int) {
+private fun ActivityLabel(waiting: Int, running: Int, remote: Boolean = false) {
     val c = Theme.colors
     when {
         waiting > 0 -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(c.attentionDot))
             Text("$waiting 待处理", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.attentionText)
         }
-        running > 0 -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            TypingDots(dotSize = 2.8.dp)
-            Text("$running 运行中", fontSize = 12.sp, color = c.attentionText)
+        running > 0 -> Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+            SquareSpinner(size = 13.dp, remote = remote)
+            Text(
+                text = "$running 运行中",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (remote) hsocialOrbitColor(remote = true) else c.attentionText,
+            )
         }
     }
 }

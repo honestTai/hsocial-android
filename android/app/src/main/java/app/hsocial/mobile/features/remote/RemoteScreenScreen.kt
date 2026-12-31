@@ -23,7 +23,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DesktopAccessDisabled
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material3.CircularProgressIndicator
+import app.hsocial.mobile.designsystem.SquareSpinner
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -344,7 +344,7 @@ fun RemoteScreenScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.align(Alignment.Center),
                     ) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White)
+                        SquareSpinner(size = 28.dp, remote = true, backgroundColor = Color(0xFF16161B))
                         if (phase.message.isNotBlank()) {
                             Text(phase.message, color = Color.White.copy(alpha = 0.85f), fontSize = 13.5.sp)
                         }

@@ -27,7 +27,7 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import app.hsocial.mobile.designsystem.SquareSpinner
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -259,7 +259,7 @@ fun PluginAppHostScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp, color = c.attentionDot)
+                    SquareSpinner(size = 26.dp)
                     Text("正在加载「$navTitle」…", fontSize = 13.5.sp, color = c.ink3)
                 }
                 loadError != null && appDescriptor == null -> Column(

@@ -35,6 +35,11 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 private val ownerOnly = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
+// Non-POSIX JVM tests inherit their directory ACL. Never retry a failed POSIX write with weaker permissions.
+private fun Path.privateAttributes() =
+    if ("posix" in fileSystem.supportedFileAttributeViews() || System.getProperty("java.vm.name") == "Dalvik")
+        arrayOf(ownerOnly) else emptyArray()
+
 private fun Path.readPrivate(): ByteArray? = try {
     Files.newInputStream(this, LinkOption.NOFOLLOW_LINKS).use { it.readBytes() }
 } catch (_: NoSuchFileException) { null }
@@ -42,7 +47,7 @@ private fun Path.readPrivate(): ByteArray? = try {
 private fun Path.writePrivate(bytes: ByteArray) {
     require(!Files.isSymbolicLink(this))
     Files.createDirectories(parent)
-    val temp = Files.createTempFile(parent, ".hsocial-", ".tmp", ownerOnly)
+    val temp = Files.createTempFile(parent, ".hsocial-", ".tmp", *parent.privateAttributes())
     try {
         FileChannel.open(temp, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { file ->
             val buffer = ByteBuffer.wrap(bytes)
@@ -95,7 +100,7 @@ class SecureKeyStore private constructor(private val directory: File?, private v
         Files.createDirectories(dir)
         val path = dir.resolve("device.static.v2")
         val options = setOf(StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
-        FileChannel.open(dir.resolve("device.static.lock"), options, ownerOnly).use { file ->
+        FileChannel.open(dir.resolve("device.static.lock"), options, *dir.privateAttributes()).use { file ->
             file.lock().use {
                 // Never replace an existing identity on I/O, Keystore or authentication errors.
                 val raw = path.readPrivate()?.let { if (encrypted) unwrap(it) else it }
@@ -433,7 +438,7 @@ class KnownHostStore(directory: File) {
         require(!Files.isSymbolicLink(dir.parent) && !Files.isSymbolicLink(dir))
         Files.createDirectories(dir)
         val options = setOf(StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
-        FileChannel.open(dir.resolve("known-hosts.lock"), options, ownerOnly).use { channel ->
+        FileChannel.open(dir.resolve("known-hosts.lock"), options, *dir.privateAttributes()).use { channel ->
             channel.lock().use { work() }
         }
     }

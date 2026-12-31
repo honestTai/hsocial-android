@@ -27,7 +27,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material3.CircularProgressIndicator
+import app.hsocial.mobile.designsystem.SquareSpinner
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -203,7 +203,7 @@ fun BotsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth().surfaceCard(radius = 20.dp, padding = 18.dp),
                                 ) {
-                                    CircularProgressIndicator(strokeWidth = 2.dp, color = c.ink, modifier = Modifier.size(20.dp))
+                                    SquareSpinner(size = 22.dp)
                                     Text(if (autoCreating) "正在准备你的助理…" else "正在加载助理…", fontSize = 15.sp, color = c.ink)
                                 }
                             }
@@ -294,7 +294,7 @@ private fun AssistantsListSheet(
 
     val selectedCreateHost = creationHosts.firstOrNull { it.hostId == chosenHostId } ?: creationHosts.firstOrNull()
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk, tonalElevation = 0.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 TextButton(onClick = onDismiss) { Text("关闭", color = c.ink2) }
@@ -459,7 +459,7 @@ private fun CreateCustomBotSheet(
 
     val selectedHost = usableTargets.firstOrNull { it.hostId == hostId }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk, tonalElevation = 0.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 TextButton(onClick = onDismiss) { Text("取消", color = c.ink2) }

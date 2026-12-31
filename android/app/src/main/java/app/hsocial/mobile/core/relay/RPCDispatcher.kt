@@ -11,18 +11,21 @@ import kotlinx.coroutines.*
 // and attach structured data without including it in the exception message or stack trace.
 typealias RemoteRPCException = RemoteError
 
-private class ConfirmationDetail(val fields: Map<String, JSONValue>) : Throwable(null, null, false, false)
+private class RpcDetail(val fields: Map<String, JSONValue>) : Throwable(null, null, false, false)
 private val confirmationFields = setOf("platform", "resource", "action", "summary", "confirmToken")
 
 val RemoteRPCException.detail: Map<String, JSONValue>?
-    get() = (cause as? ConfirmationDetail)?.fields
+    get() = (cause as? RpcDetail)?.fields
 
 fun RemoteRPCException(code: String, message: String, detail: Map<String, JSONValue>?): RemoteRPCException =
     RemoteError(code, message).apply {
-        if (code == "CONFIRM_REQUIRED" && detail != null) {
-            val fields = detail.filter { (key, value) -> key in confirmationFields && value is JSONValue.Str }
-            if (fields.isNotEmpty()) initCause(ConfirmationDetail(fields))
+        if (detail == null) return@apply
+        val fields = when (code) {
+            "CONFIRM_REQUIRED" -> detail.filter { (key, value) -> key in confirmationFields && value is JSONValue.Str }
+            "too_large" -> FilePreviewTooLargeInfo.parse(detail)?.let { JSONValue.from(it).`object` }
+            else -> null
         }
+        if (!fields.isNullOrEmpty()) initCause(RpcDetail(fields))
     }
 
 enum class RPCProjection {

@@ -274,8 +274,23 @@ class TransferClient(
         call("remove", "id" to file.id.json, "confirmed" to JSONValue.Bool(true))
     }
 
-    suspend fun original(target: String): InboxFile =
-        call("openExport", "target" to target.json).decode()
+    suspend fun original(
+        target: String, sessionId: String? = null, worktreePath: String? = null, projectId: String? = null,
+    ): InboxFile = invoke("transfers.openExport", fileScopeParams(sessionId, worktreePath, projectId) + mapOf(
+        "target" to target.json, "expectedHostId" to hostId.json,
+    )).decode()
+
+    suspend fun openExportTransfer(
+        target: String, sessionId: String? = null, worktreePath: String? = null, projectId: String? = null,
+        progress: (Double) -> Unit = {},
+    ): File {
+        val handle = original(target, sessionId, worktreePath, projectId)
+        // The bridge issues a fresh random export id on every open. Bind only the partial file
+        // to a stable scope. Each read and the verified receipt still use the new authorized id.
+        val scope = wireJson.encodeToString(listOf(target, sessionId, worktreePath, projectId))
+        val key = MessageDigest.getInstance("SHA-256").digest(scope.toByteArray()).hexLower
+        return downloadVerified(handle, handle.copy(id = "export-scope-$key"), null, progress)
+    }
 
     suspend fun cancel(id: String) {
         call("cancel", "id" to id.json)
@@ -406,9 +421,13 @@ class TransferClient(
         file: InboxFile,
         receiptStore: TransferReceiptStore? = null,
         progress: (Double) -> Unit = {},
+    ): File = downloadVerified(file, file, receiptStore, progress)
+
+    private suspend fun downloadVerified(
+        file: InboxFile, partial: InboxFile, receiptStore: TransferReceiptStore?, progress: (Double) -> Unit,
     ): File {
         val store = receiptStore ?: defaultReceipts ?: standaloneReceipts
-        val (part, start) = store.begin(hostId, file)
+        val (part, start) = store.begin(hostId, partial)
         var dir: File? = null
         var pause = false
         try {

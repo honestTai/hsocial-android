@@ -7,6 +7,7 @@ enum class ManagePage(val title: String, val subtitle: String, val icon: String,
     providers("模型与供应商", "官方登录与中转", "slider.horizontal.below.square.and.square.filled", PermissionMode.confirmWrites),
     agents("智能体", "安装与更新", "cpu", PermissionMode.readonly),
     memory("共享记忆", "跨智能体约定", "brain.head.profile", PermissionMode.confirmWrites),
+    wiki("知识库 Wiki", "多库词条与关系图谱", "book.closed", PermissionMode.readonly),
     usage("额度与用量", "额度、趋势与账单", "chart.bar", PermissionMode.readonly),
     tools("MCP 与技能", "发现、共享与工具权限", "wrench.and.screwdriver", PermissionMode.readonly),
     market("市场", "自营应用与平台插件", "square.grid.2x2", PermissionMode.readonly),
@@ -276,6 +277,46 @@ data class McpV2Credentials(
 )
 
 @Serializable
+data class McpV2OAuthStatus(
+    val supported: Boolean = false,
+    val state: String = "none",
+    val expiresAt: String? = null,
+    val hasCustomClient: Boolean = false,
+    val hasRefreshToken: Boolean = false,
+    val flowId: String? = null,
+)
+
+@Serializable
+data class McpV2CatalogCategory(
+    val id: String,
+    val name: String,
+    val enName: String? = null,
+    val order: Int = 0,
+)
+
+@Serializable
+data class McpV2OAuthStartResult(
+    val status: String,
+    val url: String? = null,
+    val flowId: String? = null,
+    val oauth: McpV2OAuthStatus? = null,
+) {
+    override fun toString() = "McpV2OAuthStartResult(status=$status)"
+}
+
+@Serializable
+data class McpV2SyncPeerResult(
+    val hostId: String,
+    val hostName: String,
+    val ok: Boolean,
+    val status: String,
+    val targetInstanceId: String? = null,
+    val missingKeys: List<String> = emptyList(),
+    val canRemoteOAuth: Boolean = false,
+    val error: String? = null,
+)
+
+@Serializable
 data class McpV2Actions(
     val canShare: Boolean = false,
     val canManage: Boolean = false,
@@ -286,6 +327,7 @@ data class McpV2Actions(
     val canForget: Boolean = false,
     val canEditCredentials: Boolean = false,
     val canManageApp: Boolean = false,
+    val canOAuth: Boolean = false,
 )
 
 @Serializable
@@ -320,12 +362,19 @@ data class McpV2InstanceView(
     val bindings: List<McpV2Binding> = emptyList(),
     val health: McpV2Health = McpV2Health(),
     val actions: McpV2Actions = McpV2Actions(),
+    val authMode: String? = null,
+    val docsUrl: String? = null,
+    val keyUrl: String? = null,
+    val oauth: McpV2OAuthStatus? = null,
 ) {
     val isEnabled get() = policy.mode != "disabled"
+    val isSigningIn get() = oauth?.state == "signing_in"
+    val needsAuth get() = oauth?.state in setOf("expired", "needs_auth") || health.status == "needs_auth"
 
     val needsAttention: Boolean get() {
         if (!isEnabled) return false
         if (missingTarget || credentials.missingKeys.isNotEmpty()) return true
+        if (needsAuth) return true
         return health.status in setOf("needs_auth", "needs_config", "missing_dependency", "source_missing", "error")
     }
 
@@ -362,25 +411,26 @@ data class McpV2InstanceView(
     /** Returns (text, toneName) where toneName is "good" | "attention" | "neutral". */
     fun healthBadge(): Pair<String, String> {
         if (!isEnabled) return "已停用" to "neutral"
+        when (oauth?.state) {
+            "signing_in" -> return "授权中" to "neutral"
+            "refreshing" -> return "刷新授权中" to "neutral"
+        }
+        if (credentials.missingKeys.isNotEmpty() || health.status == "needs_config") {
+            val n = credentials.missingKeys.size
+            return (if (n > 0) "待填 $n 项密钥" else "待配置") to "attention"
+        }
+        if (oauth?.state == "expired") return "授权已过期" to "attention"
+        if (needsAuth) return "需授权登录" to "attention"
         return when (health.status) {
             "connected" -> {
                 val total = health.tools.size
                 val active = (total - policy.disabledTools.size).coerceAtLeast(0)
                 (if (total > 0) "已连接 · $active/$total 工具" else "已连接") to "good"
             }
-            "needs_config" -> {
-                val n = credentials.missingKeys.size
-                (if (n > 0) "待填 $n 项密钥" else "待配置") to "attention"
-            }
-            "needs_auth" -> "需授权登录" to "attention"
             "missing_dependency" -> "路径缺失" to "attention"
             "source_missing" -> "来源失效" to "attention"
             "error" -> "检测失败" to "attention"
-            else -> when {
-                credentials.missingKeys.isNotEmpty() -> "待填 ${credentials.missingKeys.size} 项密钥" to "attention"
-                missingTarget -> "路径缺失" to "attention"
-                else -> "未检测" to "neutral"
-            }
+            else -> if (missingTarget) "路径缺失" to "attention" else "未检测" to "neutral"
         }
     }
 }
@@ -400,7 +450,19 @@ data class McpV2Template(
     val requiredEnvKeys: List<String> = emptyList(),
     val trusted: Boolean = false,
     val requiresInstall: Boolean = false,
+    val authMode: String? = null,
+    val docsUrl: String? = null,
+    val keyUrl: String? = null,
+    val maintenanceStatus: String? = null,
+    val requiresCustomClient: Boolean? = null,
+    val accessMode: String? = null,
 ) {
+    val authGroup get() = when {
+        authMode == "oauth" -> "oauth"
+        authMode == "api_key" || requiredEnvKeys.isNotEmpty() -> "api_key"
+        else -> "instant"
+    }
+
     fun matchingInstances(items: List<McpV2InstanceView>): List<McpV2InstanceView> =
         items.filter { it.catalogId == id || it.definitionId == id }
 }
@@ -433,6 +495,7 @@ data class McpV2Snapshot(
     val agentCapabilities: List<McpV2AgentCapability> = emptyList(),
     val sourceErrors: List<McpV2SourceError> = emptyList(),
     val migration: McpV2Migration = McpV2Migration(),
+    val categories: List<McpV2CatalogCategory>? = null,
 ) {
     @Serializable
     data class Summary(
@@ -482,6 +545,20 @@ data class McpV2RuntimeSnapshot(
     }
 }
 
+// Validate the authority before a renderer makes any network request.
+internal fun isPublicHttpsUrl(value: String): Boolean {
+    val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return false
+    val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
+    if (!uri.scheme.equals("https", true) || uri.rawUserInfo != null || uri.port == 0 || uri.port > 65535) return false
+    val sensitiveQuery = Regex("(?i)token|secret|passw|cookie|api.?key|credential|authorization|signature|^sig$")
+    if (uri.query.orEmpty().split('&', ';').any { sensitiveQuery.containsMatchIn(it.substringBefore('=')) }) return false
+    if (!host.contains('.') || !host.substringAfterLast('.').matches(Regex("[a-z]{2,63}|xn--[a-z0-9-]+"))) return false
+    return listOf("localhost", "local", "localdomain", "lan", "internal", "intranet", "home", "corp",
+        "private", "test", "invalid", "example", "onion", "arpa", "svc", "cluster", "intra",
+        "nip.io", "sslip.io", "xip.io", "localtest.me", "lvh.me", "localhost.direct")
+        .none { host == it || host.endsWith(".$it") }
+}
+
 @Serializable
 data class ManagedMarket(
     val registryStatus: String? = null,
@@ -510,7 +587,9 @@ data class ManagedMarket(
         val availableVersion: String? = null,
         val updateAvailable: Boolean? = null,
         val ui: WorkspaceAppDescriptor.UI? = null,
+        val icon: String? = null,
     ) {
+        val safeIconUrl: String? get() = icon?.takeIf(::isPublicHttpsUrl)
         val isWorkspaceApp: Boolean get() = kind == "workspace-app"
         val hasUI: Boolean get() = !ui?.entry.isNullOrBlank()
     }
@@ -670,6 +749,8 @@ data class UsageSessionsResponse(
 data class ManagedProviders(
     val agents: Map<String, AgentSlot>,
     val ccSwitch: Boolean? = null,
+    val savedId: String? = null,
+    val syncedAgents: List<String>? = null,
 ) {
     @Serializable
     data class Item(
@@ -679,12 +760,23 @@ data class ManagedProviders(
         val web: String? = null,
         val base: String? = null,
         val keyTail: String? = null,
-        @SerialName("protocol") val protocolName: String? = null,
+        val protocol: String? = null,
         val models: JSONValue? = null,
         val custom: Boolean? = null,
+        val modelList: List<String>? = null,
+        val source: String? = null,
+        val keyField: String? = null,
+        val icon: String? = null,
     ) {
-        val modelSummary get() = models?.string?.takeIf { it.isNotEmpty() }
-            ?: listOf("sonnet", "opus", "haiku").firstNotNullOfOrNull { models?.get(it)?.string?.takeIf(String::isNotEmpty) }
+        val protocolName get() = protocol
+        val modelSummary: String? get() {
+            val names = (modelList.orEmpty() + listOfNotNull(models?.string) +
+                models?.array.orEmpty().mapNotNull { it.string } +
+                listOf("sonnet", "opus", "haiku", "default").mapNotNull { models?.get(it)?.string })
+                .map(String::trim).filter(String::isNotEmpty).distinct()
+            if (names.isEmpty()) return null
+            return names.take(3).joinToString(" · ") + if (names.size > 3) " +${names.size - 3}" else ""
+        }
     }
 
     @Serializable
@@ -753,25 +845,40 @@ data class ManagedMemory(
 }
 
 @Serializable
-data class ManagedGoogleEnvelope(
-    val google: Status,
-) {
+data class ManagedGoogleEnvelope(val google: ManagedGoogle) {
+    // Kept for callers declaring the old status type.
+    interface Status {
+        val available: Boolean
+        val connected: Boolean
+        val expired: Boolean?
+        val signingIn: Boolean?
+        val email: String?
+        val services: List<ManagedGoogle.Service>
+        val enabledServiceIds: List<String>?
+    }
+}
+
+@Serializable
+data class ManagedGoogle(
+    override val available: Boolean,
+    override val connected: Boolean,
+    override val expired: Boolean? = null,
+    override val signingIn: Boolean? = null,
+    override val email: String? = null,
+    override val services: List<Service> = emptyList(),
+    override val enabledServiceIds: List<String>? = null,
+) : ManagedGoogleEnvelope.Status {
     @Serializable
     data class Service(
         val id: String,
         val name: String,
         val description: String? = null,
-        val granted: Boolean,
-    )
-
-    @Serializable
-    data class Status(
-        val available: Boolean,
-        val connected: Boolean,
-        val expired: Boolean? = null,
-        val signingIn: Boolean? = null,
-        val email: String? = null,
-        val services: List<Service>,
+        val granted: Boolean = false,
+        val enName: String? = null,
+        val enDescription: String? = null,
+        val kind: String? = null,
+        val group: String? = null,
+        val enabled: Boolean? = null,
     )
 }
 

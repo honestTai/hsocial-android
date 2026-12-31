@@ -516,6 +516,35 @@ class AppModel(
                     rt.meshPeers.any { it.hostId == hostId && it.online && it.revoked != true })
     }
 
+    // SessionService provides the public workflowGraph and delegateSubAgents methods.
+    internal fun workflowContext(hostId: String, viaHostId: String?): WorkflowHostContext {
+        val routes = controlTargets
+        val rows = routes.associate { it.hostId to sessions(it.hostId, it.viaHostId) } +
+            (hostId to sessions(hostId, viaHostId))
+        val aliases = runtimes.flatMap { it.meshPeers }.filter { it.revoked != true }
+            .mapNotNull { peer -> peer.deviceId?.takeIf(String::isNotBlank)?.let { it to peer.hostId } }.toMap()
+        return WorkflowHostContext(hostId, rows, routes, aliases)
+    }
+
+    fun liveTopology(
+        scope: LiveMonitorScope = LiveMonitorScope.LIVE, deviceFilter: String = "all",
+        agentFilter: String = "all", recentLimit: Int = 8,
+    ): LiveTopologySnapshot {
+        val routes = controlTargets.filter { it.online }
+        val peers = runtimes.flatMap { it.meshPeers }.filter { it.revoked != true && it.online }
+        val byHost = peers.associateBy { it.hostId }
+        return LiveTopologyEngine.build(
+            routes, routes.associate { it.hostId to sessions(it.hostId, it.viaHostId) },
+            scope, deviceFilter, agentFilter, recentLimit,
+            hostAliases = peers.mapNotNull { p -> p.deviceId?.takeIf(String::isNotBlank)?.let { it to p.hostId } }.toMap(),
+            botSessionIds = routes.associate { t -> t.hostId to botsSnapshot(t.hostId, t.viaHostId)
+                ?.bots.orEmpty().mapNotNull { it.mainSessionId }.toSet() },
+            agentNames = routes.associate { t -> t.hostId to (agentsResponse(t.hostId, t.viaHostId)?.agents
+                ?.associate { it.id to it.name } ?: byHost[t.hostId]?.agents.orEmpty().associate { it.id to it.name.orEmpty() }) },
+            cpuPercentByHost = byHost.mapValues { it.value.system?.cpuPercent },
+        )
+    }
+
     fun sessions(hostId: String, viaHostId: String? = null) =
         runtime(viaHostId ?: hostId)?.list(viaHostId?.let { hostId }).orEmpty()
 
@@ -646,21 +675,22 @@ class AppModel(
         timeout: Double = 45.0,
     ) = callTarget<JSONValue>(hostId, viaHostId, method, params, timeout)
 
-    suspend inline fun <reified T> reviewChanges(
-        target: ControlTarget,
-        projectId: String,
-        path: String? = null,
-        staged: Boolean = false,
-    ): T {
-        if (!target.usable || !target.canConfirmWrites) throw RemoteError("restricted", "设备离线或缺少权限")
-        val args =
-            mutableMapOf("expectedHostId" to target.hostId.json, "projectId" to projectId.json)
-        if (path != null) {
-            args["relPath"] = path.json
-            args["staged"] = JSONValue.Bool(staged)
-        }
-        return callTarget(target.hostId, target.viaHostId, "projects.gitReview", args, 15.0)
+    fun wikiClient(hostId: String, viaHostId: String? = null) = WikiClient(this, hostId, viaHostId)
+    fun gitWorktreeClient(hostId: String, viaHostId: String? = null) = GitWorktreeClient(this, hostId, viaHostId)
+
+    suspend fun gitReview(
+        target: ControlTarget, projectId: String, relPath: String? = null, staged: Boolean = false,
+        worktreePath: String? = null,
+    ): JSONValue {
+        if (!target.usable || !target.canConfirmWrites || (worktreePath != null && !target.hasFullAccess))
+            throw RemoteError("restricted", "设备离线或缺少权限")
+        return gitWorktreeClient(target.hostId, target.viaHostId).review(projectId, relPath, staged, worktreePath)
     }
+
+    suspend inline fun <reified T> reviewChanges(
+        target: ControlTarget, projectId: String, path: String? = null, staged: Boolean = false,
+        worktreePath: String? = null,
+    ): T = gitReview(target, projectId, path, staged, worktreePath).decode()
 
     fun isRelayed(target: ControlTarget?): Boolean {
         target ?: return false

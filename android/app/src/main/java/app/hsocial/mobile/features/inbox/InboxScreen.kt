@@ -425,7 +425,7 @@ fun InboxScreen(
                                                     .clickable { onNavigate(AppRoute.Session(target.hostId, target.viaHostId, s.id)) }
                                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                             ) {
-                                                AgentDisc(s.agentId, size = 30.dp, waiting = s.needsYou, running = s.running, failed = s.tone == SessionTone.failed, cutoutColor = c.card)
+                                                AgentDisc(s.agentId, size = 30.dp, waiting = s.needsYou, running = s.running, failed = s.tone == SessionTone.failed, remote = target.isProxied, cutoutColor = c.card)
                                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                         Text(s.title.ifBlank { "未命名对话" }, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

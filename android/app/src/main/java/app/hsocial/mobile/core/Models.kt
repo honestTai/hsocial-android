@@ -354,6 +354,12 @@ data class SessionDigest(
     var delegateRole: String? = null,
     var remoteOrigin: RemoteOriginRef? = null,
     var activeCollab: ActiveCollabSummary? = null,
+    val archived: Boolean = false,
+    val failed: Boolean = false,
+    val pendingCount: Int = 0,
+    var worktreePath: String? = null,
+    var worktreeBranch: String? = null,
+    var worktreeRemoved: Boolean? = null,
 ) {
     val openQuestions get() = questionCount ?: 0
     val needsYou get() = pending.isNotEmpty() || openQuestions > 0
@@ -509,6 +515,10 @@ data class CollabMeta(
     val durationMs: Double? = null,
     val error: String? = null,
     val toolEntryId: String? = null,
+    val native: Boolean? = null,
+    val targetEffort: String? = null,
+    val dispatchAccepted: Boolean? = null,
+    val targetStatus: String? = null,
 ) {
     val isDevice get() = scope == "device"
     val isRunning get() = status == "running"
@@ -718,6 +728,11 @@ data class SessionDetail(
     var watch: SessionWatch? = null,
     var collabs: List<CollabMeta>? = null,
     var remoteOrigin: RemoteOriginRef? = null,
+    val archived: Boolean = false,
+    val pinned: Boolean = false,
+    var worktreePath: String? = null,
+    var worktreeBranch: String? = null,
+    var worktreeRemoved: Boolean? = null,
 ) {
     val activeCollab: ActiveCollabSummary?
         get() = collabs?.lastOrNull { it.isRunning }?.let { c ->
@@ -826,6 +841,7 @@ data class MeshPeerSystemInfo(
     val memoryFreeMb: Double? = null,
     val memoryUsedPct: Double? = null,
     val uptimeSec: Double? = null,
+    val cpuPercent: Double? = null,
 )
 
 @Serializable
@@ -855,6 +871,7 @@ data class MeshPeerInfo(
     val activeSessionCount: Double? = null,
     val routineCount: Double? = null,
     var direct: DirectRoute? = null,
+    val deviceId: String? = null,
 ) {
     @Serializable
     data class DirectRoute(
@@ -1892,3 +1909,32 @@ data class GitChangesSummary(val projectId: String, val branch: String? = null, 
 
 @Serializable
 data class GitDiffPayload(val projectId: String, val relPath: String, val diff: String, val staged: Boolean, val truncated: Boolean)
+
+val canonicalEffortOrder = listOf("auto", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
+
+private val effortLabels = mapOf(
+    "auto" to ("自动" to "由模型自动选择思考强度"),
+    "none" to ("关闭" to "关闭显式推理，最快响应"),
+    "on" to ("开启" to "开启显式推理"),
+    "minimal" to ("极低" to "轻量推理，适合简单问答"),
+    "low" to ("低" to "轻度推理，响应迅速"),
+    "medium" to ("中" to "兼顾速度与推理深度，适合日常任务"),
+    "high" to ("高" to "深入分析，适合复杂问题"),
+    "xhigh" to ("超高" to "适合高难度重构与排错"),
+    "max" to ("极高" to "使用最大单轮推理深度"),
+    "ultra" to ("极限" to "极限推理，支持自动拆解并委派子任务"),
+    "persistent" to ("持久深思 ∞" to "持续推进长任务，自动测试、自检与等待直至完成"),
+)
+
+private fun effortKey(value: String) = when (val key = value.trim().lowercase()) {
+    "default", "automatic", "" -> "auto"
+    "off", "disabled" -> "none"
+    "med", "normal" -> "medium"
+    "extra", "extra_high", "extra-high", "extrahigh", "x-high", "x_high" -> "xhigh"
+    "maximum" -> "max"
+    "persist", "infinite", "infinity", "∞" -> "persistent"
+    else -> key
+}
+
+fun effortDisplay(effort: String): String = effortLabels[effortKey(effort)]?.first ?: effort
+fun effortDescription(effort: String): String = effortLabels[effortKey(effort)]?.second ?: effort

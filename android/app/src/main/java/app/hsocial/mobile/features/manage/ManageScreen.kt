@@ -1,7 +1,10 @@
 package app.hsocial.mobile.features.manage
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -21,16 +24,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Error
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -49,6 +58,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,6 +73,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -79,6 +90,7 @@ import app.hsocial.mobile.core.LoginWindow
 import app.hsocial.mobile.core.ManageClient
 import app.hsocial.mobile.core.ManagePage
 import app.hsocial.mobile.core.ManagedAccounts
+import app.hsocial.mobile.core.ManagedGoogleEnvelope
 import app.hsocial.mobile.core.ManagedMarket
 import app.hsocial.mobile.core.ManagedPlugin
 import app.hsocial.mobile.core.ManagedProjects
@@ -88,6 +100,7 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
 import app.hsocial.mobile.core.McpV2AgentCapability
 import app.hsocial.mobile.core.McpV2Binding
+import app.hsocial.mobile.core.McpV2CatalogCategory
 import app.hsocial.mobile.core.McpV2InstanceView
 import app.hsocial.mobile.core.McpV2Migration
 import app.hsocial.mobile.core.McpV2Preview
@@ -95,6 +108,7 @@ import app.hsocial.mobile.core.McpV2RuntimeSnapshot
 import app.hsocial.mobile.core.McpV2Scope
 import app.hsocial.mobile.core.McpV2Snapshot
 import app.hsocial.mobile.core.McpV2Template
+import app.hsocial.mobile.core.OAuthLoopbackServer
 import app.hsocial.mobile.core.RemoteError
 import app.hsocial.mobile.core.remoteCode
 import app.hsocial.mobile.core.ManagedUsage
@@ -116,12 +130,15 @@ import app.hsocial.mobile.designsystem.FilterTabs
 import app.hsocial.mobile.designsystem.Format
 import app.hsocial.mobile.designsystem.PillButton
 import app.hsocial.mobile.designsystem.QuietButton
+import app.hsocial.mobile.designsystem.RemoteMarketIcon
 import app.hsocial.mobile.designsystem.RowDivider
 import app.hsocial.mobile.designsystem.SolidPrimaryButton
 import app.hsocial.mobile.designsystem.StatusChip
 import app.hsocial.mobile.designsystem.StatusChipTone
 import app.hsocial.mobile.designsystem.Theme
 import app.hsocial.mobile.designsystem.surfaceCard
+import app.hsocial.mobile.features.wiki.WikiScreen
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -182,6 +199,7 @@ fun ManageScreen(
                     ManagePage.providers -> ProvidersPage(client)
                     ManagePage.agents -> AgentsPage(client)
                     ManagePage.memory -> MemoryPage(client)
+                    ManagePage.wiki -> WikiScreen(model = model, hostId = target.hostId, viaHostId = target.viaHostId)
                     ManagePage.usage -> UsagePage(client)
                     ManagePage.tools -> ToolsPage(client, onNavigate)
                     ManagePage.market -> MarketPage(client, onNavigate)
@@ -554,6 +572,97 @@ private fun chipTone(name: String): StatusChipTone = when (name) {
     else -> StatusChipTone.Neutral
 }
 
+private val DEFAULT_MCP_CATEGORIES = listOf(
+    McpV2CatalogCategory("workspace", "办公协作", "Workspace", 1),
+    McpV2CatalogCategory("developer", "开发代码", "Developer", 2),
+    McpV2CatalogCategory("cloud", "云与支付", "Cloud & Pay", 3),
+    McpV2CatalogCategory("database", "数据库", "Database", 4),
+    McpV2CatalogCategory("search", "搜索采集", "Search & Web", 5),
+    McpV2CatalogCategory("browser", "浏览器设计", "Browser & UI", 6),
+    McpV2CatalogCategory("productivity", "效率与本地", "Productivity", 7),
+)
+
+private fun resolveMcpCategories(serverCategories: List<McpV2CatalogCategory>?): List<McpV2CatalogCategory> {
+    if (serverCategories.isNullOrEmpty()) return DEFAULT_MCP_CATEGORIES
+    val seen = mutableSetOf<String>()
+    val out = mutableListOf<McpV2CatalogCategory>()
+    for (raw in serverCategories) {
+        val id = raw.id.trim().lowercase(Locale.ROOT)
+        if (id.isEmpty() || !seen.add(id)) continue
+        val fallback = DEFAULT_MCP_CATEGORIES.firstOrNull { it.id == id }
+        out += McpV2CatalogCategory(
+            id = id,
+            name = raw.name.ifBlank { fallback?.name ?: id },
+            enName = raw.enName ?: fallback?.enName,
+            order = if (raw.order != 0) raw.order else (fallback?.order ?: 99),
+        )
+    }
+    return out.sortedBy { it.order }
+}
+
+private fun normalizeMcpCategory(raw: String?, knownIds: Set<String>): String {
+    val norm = raw.orEmpty().trim().lowercase(Locale.ROOT)
+    if (norm in knownIds) return norm
+    return when (norm) {
+        "workspace", "docs" -> "workspace"
+        "developer", "dev", "coding" -> "developer"
+        "cloud", "payments" -> "cloud"
+        "database", "db", "storage" -> "database"
+        "search", "web", "crawl" -> "search"
+        "browser", "design", "ui" -> "browser"
+        else -> "productivity"
+    }
+}
+
+private fun isTrustedMcpTemplate(tpl: McpV2Template): Boolean =
+    tpl.trusted || tpl.origin.equals("builtin", true) || tpl.origin.equals("official", true)
+
+@Composable
+private fun McpAuthModeChip(authGroup: String, requiredKeyCount: Int = 0) {
+    when (authGroup) {
+        "oauth" -> StatusChip("OAuth 2.1", tone = StatusChipTone.Good)
+        "api_key" -> StatusChip(
+            if (requiredKeyCount > 0) "需密钥 ($requiredKeyCount)" else "需密钥",
+            tone = StatusChipTone.Attention,
+        )
+        else -> StatusChip("即装即用", tone = StatusChipTone.Neutral)
+    }
+}
+
+@Composable
+private fun McpCatalogTemplateRow(
+    tpl: McpV2Template,
+    existing: List<McpV2InstanceView>,
+    canEdit: Boolean,
+    onManageExisting: (String) -> Unit,
+    onAdd: () -> Unit,
+) {
+    CardRow(
+        title = tpl.name,
+        detail = tpl.description,
+        chip = {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            ) {
+                McpAuthModeChip(tpl.authGroup, tpl.requiredEnvKeys.size)
+                if (existing.isNotEmpty()) {
+                    StatusChip("已存在 (${existing.size})", tone = StatusChipTone.Good)
+                }
+            }
+        },
+        lead = { BrandTile(tpl.id, tpl.name, size = 38.dp) },
+        trail = {
+            if (existing.isNotEmpty()) {
+                PillButton(text = "管理 / 共享", solid = false, onClick = { onManageExisting(existing.first().id) })
+            } else if (canEdit) {
+                PillButton(text = "接入", solid = true, onClick = onAdd)
+            }
+        },
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ToolsPage(client: ManageClient, onNavigate: (AppRoute) -> Unit) {
@@ -562,6 +671,7 @@ private fun ToolsPage(client: ManageClient, onNavigate: (AppRoute) -> Unit) {
     val clipboard = LocalClipboardManager.current
     var snapshot by remember { mutableStateOf<McpV2Snapshot?>(null) }
     var runtime by remember { mutableStateOf<McpV2RuntimeSnapshot?>(null) }
+    var googleStatus by remember { mutableStateOf<ManagedGoogleEnvelope.Status?>(null) }
     var legacyData by remember { mutableStateOf<ManagedTools?>(null) }
     var v2Unsupported by remember { mutableStateOf(false) }
     var agents by remember { mutableStateOf<List<AgentInfo>>(emptyList()) }
@@ -570,11 +680,14 @@ private fun ToolsPage(client: ManageClient, onNavigate: (AppRoute) -> Unit) {
     var tab by remember { mutableIntStateOf(0) } // 0=我的 MCP 1=Agent 分配 2=快捷接入 3=技能 4=内置
     var ownerFilter by remember { mutableStateOf("all") }
     var includeHidden by remember { mutableStateOf(false) }
+    var authFilter by remember { mutableStateOf("all") } // all | oauth | instant | api_key
+    var categoryFilter by remember { mutableStateOf("all") }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var tick by remember { mutableIntStateOf(0) }
 
     var editingInstanceId by remember { mutableStateOf<String?>(null) }
+    var syncingInstance by remember { mutableStateOf<McpV2InstanceView?>(null) }
     var editingLegacyMcp by remember { mutableStateOf<ManagedPlugin?>(null) }
     var showAddV2 by remember { mutableStateOf(false) }
     var addPrefillTemplate by remember { mutableStateOf<McpV2Template?>(null) }
@@ -606,6 +719,7 @@ private fun ToolsPage(client: ManageClient, onNavigate: (AppRoute) -> Unit) {
                 v2Unsupported = false
                 snapshot = v2Res
                 runtime = runCatching { client.call<McpV2RuntimeSnapshot>("mcp.runtime") }.getOrNull()
+                googleStatus = runCatching { client.call<ManagedGoogleEnvelope>("google.status").google }.getOrNull()
                 legacyData = runCatching { client.call<ManagedTools>("plugins.list") }.getOrNull()
                 agents = runCatching { client.call<AgentsResponse>("acp.agents").agents }.getOrDefault(emptyList())
                 projects = runCatching { client.call<ManagedProjects>("projects.list").projects }.getOrDefault(emptyList())
@@ -850,34 +964,89 @@ private fun ToolsPage(client: ManageClient, onNavigate: (AppRoute) -> Unit) {
                                             add(inst.usageSummary)
                                             if (inst.policy.hidden) add("已隐藏")
                                         }.joinToString(" · ")
-                                        CardRow(
-                                            title = inst.name,
-                                            detail = subtitle,
-                                            chip = { StatusChip(hText, tone = chipTone(hTone)) },
-                                            onClick = { editingInstanceId = inst.id },
-                                            lead = { BrandTile(inst.id, inst.name, size = 38.dp) },
-                                            trail = {
-                                                if (inst.actions.canToggle) {
-                                                    Switch(
-                                                        checked = inst.isEnabled,
-                                                        enabled = client.canEdit && client.busy == null,
-                                                        onCheckedChange = { on ->
-                                                            scope.launch {
-                                                                val params = mapOf(
-                                                                    "instanceId" to inst.id.json,
-                                                                    "enabled" to JSONValue.Bool(on),
-                                                                    "expectedRevision" to JSONValue.Number(inst.policy.revision),
-                                                                    "clientRequestId" to ManageClient.newClientRequestId().json,
-                                                                )
-                                                                if (client.run("tog-${inst.id}") { client.send("mcp.setEnabled", params) }) tick++
-                                                            }
-                                                        },
-                                                    )
-                                                } else {
-                                                    Chevron()
+                                        val canInlineShare = client.canEdit && inst.owner == "agent" && inst.actions.canShare
+                                        val canInlineSync = client.canEdit && inst.transport != "builtin"
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            CardRow(
+                                                title = inst.name,
+                                                detail = subtitle,
+                                                chip = { StatusChip(hText, tone = chipTone(hTone)) },
+                                                onClick = { editingInstanceId = inst.id },
+                                                lead = { BrandTile(inst.id, inst.name, size = 38.dp) },
+                                                trail = {
+                                                    if (inst.actions.canToggle) {
+                                                        Switch(
+                                                            checked = inst.isEnabled,
+                                                            enabled = client.canEdit && client.busy == null,
+                                                            onCheckedChange = { on ->
+                                                                scope.launch {
+                                                                    val params = mapOf(
+                                                                        "instanceId" to inst.id.json,
+                                                                        "enabled" to JSONValue.Bool(on),
+                                                                        "expectedRevision" to JSONValue.Number(inst.policy.revision),
+                                                                        "clientRequestId" to ManageClient.newClientRequestId().json,
+                                                                    )
+                                                                    if (client.run("tog-${inst.id}") { client.send("mcp.setEnabled", params) }) tick++
+                                                                }
+                                                            },
+                                                        )
+                                                    } else {
+                                                        Chevron()
+                                                    }
+                                                },
+                                            )
+                                            if (canInlineShare || canInlineSync) {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(start = 64.dp, end = 14.dp, bottom = 10.dp),
+                                                ) {
+                                                    if (canInlineShare) {
+                                                        val shared = inst.policy.shareWithOtherAgents
+                                                        QuietButton(
+                                                            enabled = client.busy == null,
+                                                            height = 28.dp,
+                                                            radius = 8.dp,
+                                                            onClick = {
+                                                                scope.launch {
+                                                                    val next = !shared
+                                                                    val doneMsg = if (next) "已共享给其他智能体" else "已取消跨智能体共享"
+                                                                    if (client.run("insh-${inst.id}", doneMsg) {
+                                                                            client.setMcpShare(
+                                                                                instanceId = inst.id,
+                                                                                expectedRevision = inst.policy.revision,
+                                                                                shareWithOtherAgents = next,
+                                                                                shareWithAllAgents = next,
+                                                                            )
+                                                                        }
+                                                                    ) tick++
+                                                                }
+                                                            },
+                                                        ) {
+                                                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(13.dp))
+                                                            Text(
+                                                                if (shared) "已共享" else "共享",
+                                                                fontSize = 11.5.sp,
+                                                                modifier = Modifier.padding(start = 4.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                    if (canInlineSync) {
+                                                        QuietButton(
+                                                            enabled = client.busy == null,
+                                                            height = 28.dp,
+                                                            radius = 8.dp,
+                                                            onClick = { syncingInstance = inst },
+                                                        ) {
+                                                            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(13.dp))
+                                                            Text("同步", fontSize = 11.5.sp, modifier = Modifier.padding(start = 4.dp))
+                                                        }
+                                                    }
                                                 }
-                                            },
-                                        )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -955,35 +1124,177 @@ private fun ToolsPage(client: ManageClient, onNavigate: (AppRoute) -> Unit) {
                     }
 
                     2 -> {
+                        val resolvedCategories = resolveMcpCategories(snap.categories)
+                        val knownCategoryIds = resolvedCategories.map { it.id }.toSet()
+                        val trustedAll = snap.catalog.filter(::isTrustedMcpTemplate)
+                        val communityAll = snap.catalog.filterNot(::isTrustedMcpTemplate)
+
+                        val inCategoryTrusted = if (categoryFilter == "all") trustedAll else trustedAll.filter {
+                            normalizeMcpCategory(it.category, knownCategoryIds) == categoryFilter
+                        }
+                        val googleInCat = categoryFilter == "all" || categoryFilter == "workspace"
+                        val allAuthCount = inCategoryTrusted.size + if (googleInCat) 1 else 0
+                        val oauthCount = inCategoryTrusted.count { it.authGroup == "oauth" } + if (googleInCat) 1 else 0
+                        val instantCount = inCategoryTrusted.count { it.authGroup == "instant" }
+                        val apiKeyCount = inCategoryTrusted.count { it.authGroup == "api_key" }
+
+                        val authMatchedTrusted = if (authFilter == "all") trustedAll else trustedAll.filter { it.authGroup == authFilter }
+                        val showGoogleForAuth = authFilter == "all" || authFilter == "oauth"
+                        val categoryCounts = buildMap<String, Int> {
+                            for (tpl in authMatchedTrusted) {
+                                val catId = normalizeMcpCategory(tpl.category, knownCategoryIds)
+                                put(catId, (get(catId) ?: 0) + 1)
+                            }
+                            if (showGoogleForAuth) {
+                                put("workspace", (get("workspace") ?: 0) + 1)
+                            }
+                        }
+
+                        val filteredTrusted = authMatchedTrusted.filter {
+                            categoryFilter == "all" || normalizeMcpCategory(it.category, knownCategoryIds) == categoryFilter
+                        }
+                        val filteredCommunity = communityAll.filter { tpl ->
+                            (authFilter == "all" || tpl.authGroup == authFilter) &&
+                                (categoryFilter == "all" || normalizeMcpCategory(tpl.category, knownCategoryIds) == categoryFilter)
+                        }
+                        val showGoogleCard = showGoogleForAuth && googleInCat
+
+                        item {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            ) {
+                                listOf(
+                                    "all" to "全部 ($allAuthCount)",
+                                    "oauth" to "OAuth 授权 ($oauthCount)",
+                                    "instant" to "即装即用 ($instantCount)",
+                                    "api_key" to "需 API Key ($apiKeyCount)",
+                                ).forEach { (key, label) ->
+                                    PillButton(
+                                        text = label,
+                                        solid = authFilter == key,
+                                        onClick = { authFilter = key },
+                                    )
+                                }
+                            }
+                        }
+
+                        val visibleCategories = resolvedCategories.filter { (categoryCounts[it.id] ?: 0) > 0 }
+                        if (visibleCategories.isNotEmpty()) {
+                            item {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                ) {
+                                    PillButton(
+                                        text = "全部分类",
+                                        solid = categoryFilter == "all",
+                                        onClick = { categoryFilter = "all" },
+                                    )
+                                    visibleCategories.forEach { cat ->
+                                        val cnt = categoryCounts[cat.id] ?: 0
+                                        PillButton(
+                                            text = "${cat.name} ($cnt)",
+                                            solid = categoryFilter == cat.id,
+                                            onClick = { categoryFilter = cat.id },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (showGoogleCard) {
+                            item {
+                                val g = googleStatus
+                                val totalSvcs = g?.services?.size?.takeIf { it > 0 } ?: 13
+                                val grantedSvcs = g?.services?.count { it.granted } ?: 0
+                                CardSection(title = "Google 办公与内容套件") {
+                                    CardRow(
+                                        title = "Google Workspace ($totalSvcs 项服务)",
+                                        detail = "Gmail、日历、云端硬盘、文档、表格、幻灯片、Tasks、通讯录、Chat、表单、Meet、课堂与 YouTube。",
+                                        chip = {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                StatusChip("OAuth 2.1", tone = StatusChipTone.Good)
+                                                when {
+                                                    g?.expired == true -> StatusChip("授权已过期", tone = StatusChipTone.Attention)
+                                                    g?.connected == true -> StatusChip("已授权 $grantedSvcs/$totalSvcs", tone = StatusChipTone.Good)
+                                                    else -> StatusChip("未连接", tone = StatusChipTone.Neutral)
+                                                }
+                                            }
+                                        },
+                                        onClick = { onNavigate(AppRoute.Manage(client.hostId, ManagePage.google)) },
+                                        lead = {
+                                            val tileShape = RoundedCornerShape(10.dp)
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(38.dp)
+                                                    .clip(tileShape)
+                                                    .background(Color(0xFF1A73E8), tileShape),
+                                            ) {
+                                                Text("G", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                            }
+                                        },
+                                        trail = {
+                                            PillButton(
+                                                text = if (g?.connected == true) "管理" else "连接",
+                                                solid = g?.connected != true,
+                                                onClick = { onNavigate(AppRoute.Manage(client.hostId, ManagePage.google)) },
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
                         item {
                             CardSection(
-                                title = "快捷接入模板 (${snap.catalog.size})",
+                                title = "官方可信目录 (${filteredTrusted.size})",
                                 note = "仅用于尚未配置的 MCP。若电脑上任一 Agent 已经安装过对应服务，将直接跳转「管理 / 共享」，绝不重复安装。",
                             ) {
-                                if (snap.catalog.isEmpty()) {
-                                    Text("暂无模板", fontSize = 13.sp, color = c.ink3, modifier = Modifier.padding(14.dp))
+                                if (filteredTrusted.isEmpty()) {
+                                    Text("当前筛选条件下暂无官方模板", fontSize = 13.sp, color = c.ink3, modifier = Modifier.padding(14.dp))
                                 } else {
-                                    snap.catalog.forEachIndexed { idx, tpl ->
+                                    filteredTrusted.forEachIndexed { idx, tpl ->
                                         if (idx > 0) RowDivider(inset = 64.dp)
                                         val existing = tpl.matchingInstances(snap.items)
-                                        CardRow(
-                                            title = tpl.name,
-                                            detail = tpl.description,
-                                            chip = when {
-                                                existing.isNotEmpty() -> ({ StatusChip("已存在 (${existing.size})", tone = StatusChipTone.Good) })
-                                                tpl.requiredEnvKeys.isNotEmpty() -> ({ StatusChip("需要 ${tpl.requiredEnvKeys.size} 项密钥", tone = StatusChipTone.Neutral) })
-                                                else -> null
+                                        McpCatalogTemplateRow(
+                                            tpl = tpl,
+                                            existing = existing,
+                                            canEdit = client.canEdit,
+                                            onManageExisting = { editingInstanceId = it },
+                                            onAdd = {
+                                                addPrefillTemplate = tpl
+                                                showAddV2 = true
                                             },
-                                            lead = { BrandTile(tpl.id, tpl.name, size = 38.dp) },
-                                            trail = {
-                                                if (existing.isNotEmpty()) {
-                                                    PillButton(text = "管理 / 共享", solid = false, onClick = { editingInstanceId = existing.first().id })
-                                                } else if (client.canEdit) {
-                                                    PillButton(text = "接入", solid = true, onClick = {
-                                                        addPrefillTemplate = tpl
-                                                        showAddV2 = true
-                                                    })
-                                                }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (filteredCommunity.isNotEmpty()) {
+                            item {
+                                CardSection(
+                                    title = "社区目录 (${filteredCommunity.size})",
+                                    note = "社区目录由第三方维护，接入前请确认来源与权限。",
+                                ) {
+                                    filteredCommunity.forEachIndexed { idx, tpl ->
+                                        if (idx > 0) RowDivider(inset = 64.dp)
+                                        val existing = tpl.matchingInstances(snap.items)
+                                        McpCatalogTemplateRow(
+                                            tpl = tpl,
+                                            existing = existing,
+                                            canEdit = client.canEdit,
+                                            onManageExisting = { editingInstanceId = it },
+                                            onAdd = {
+                                                addPrefillTemplate = tpl
+                                                showAddV2 = true
                                             },
                                         )
                                     }
@@ -1216,8 +1527,21 @@ private fun ToolsPage(client: ManageClient, onNavigate: (AppRoute) -> Unit) {
             agentNames = agentNameMap,
             projects = projects,
             onNavigate = onNavigate,
+            onOpenSync = { syncingInstance = inst },
             onDismiss = { editingInstanceId = null },
             onMutated = { tick++ },
+        )
+    }
+
+    // 跨设备无密钥 MCP 同步抽屉
+    syncingInstance?.let { inst ->
+        McpSyncSheet(
+            client = client,
+            instance = inst,
+            onDismiss = { syncingInstance = null },
+            onOpenTargetHost = { targetHostId ->
+                onNavigate(AppRoute.Manage(targetHostId, ManagePage.tools))
+            },
         )
     }
 
@@ -1279,7 +1603,7 @@ private fun ToolsPage(client: ManageClient, onNavigate: (AppRoute) -> Unit) {
     editingLegacyMcp?.let { mcp ->
         val envInputs = remember(mcp.id) { mutableMapOf<String, String>() }
         var envTick by remember(mcp.id) { mutableIntStateOf(0) }
-        ModalBottomSheet(onDismissRequest = { editingLegacyMcp = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk) {
+        ModalBottomSheet(onDismissRequest = { editingLegacyMcp = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk, tonalElevation = 0.dp) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text(mcp.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = c.ink, modifier = Modifier.weight(1f))
@@ -1345,7 +1669,7 @@ private fun ToolsPage(client: ManageClient, onNavigate: (AppRoute) -> Unit) {
     if (showAddLegacyMcp) {
         var config by remember { mutableStateOf("") }
         var name by remember { mutableStateOf("") }
-        ModalBottomSheet(onDismissRequest = { showAddLegacyMcp = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk) {
+        ModalBottomSheet(onDismissRequest = { showAddLegacyMcp = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk, tonalElevation = 0.dp) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text("添加 MCP", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = c.ink, modifier = Modifier.weight(1f))
@@ -1373,7 +1697,7 @@ private fun ToolsPage(client: ManageClient, onNavigate: (AppRoute) -> Unit) {
     }
 
     readingSkill?.let { (title, content) ->
-        ModalBottomSheet(onDismissRequest = { readingSkill = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk) {
+        ModalBottomSheet(onDismissRequest = { readingSkill = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk, tonalElevation = 0.dp) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = c.ink, modifier = Modifier.weight(1f))
@@ -1395,14 +1719,83 @@ private fun McpV2DetailSheet(
     agentNames: Map<String, String>,
     projects: List<ManagedProjects.Project>,
     onNavigate: (AppRoute) -> Unit,
+    onOpenSync: () -> Unit,
     onDismiss: () -> Unit,
     onMutated: () -> Unit,
 ) {
     val c = Theme.colors
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val envDraft = remember(instance.id) { mutableMapOf<String, String>() }
     var envTick by remember(instance.id) { mutableIntStateOf(0) }
     var confirmRemove by remember { mutableStateOf(false) }
+
+    var oauthBusy by remember(instance.id) { mutableStateOf(false) }
+    var activeOAuthServer by remember(instance.id) { mutableStateOf<OAuthLoopbackServer?>(null) }
+    var activeOAuthFlowId by remember(instance.id) { mutableStateOf<String?>(null) }
+    var showCustomOAuth by remember(instance.id) { mutableStateOf(false) }
+    var customClientId by remember(instance.id) { mutableStateOf("") }
+    var customClientSecret by remember(instance.id) { mutableStateOf("") }
+    var toolQuery by remember(instance.id) { mutableStateOf("") }
+
+    DisposableEffect(instance.id) {
+        onDispose {
+            activeOAuthServer?.cancel()
+            activeOAuthServer = null
+        }
+    }
+
+    fun startOAuth(force: Boolean = false, clearCustomClient: Boolean = false) {
+        if (oauthBusy || client.busy != null) return
+        oauthBusy = true
+        scope.launch {
+            try {
+                val ok = runMcpOAuthLoopbackFlow(
+                    context = context,
+                    client = client,
+                    instanceId = instance.id,
+                    expectedRevision = instance.policy.revision,
+                    clientId = if (clearCustomClient) null else customClientId,
+                    clientSecret = if (clearCustomClient) null else customClientSecret,
+                    clearCustomClient = if (clearCustomClient) true else null,
+                    force = if (force) true else null,
+                    onServerReady = { server, fid ->
+                        activeOAuthServer = server
+                        activeOAuthFlowId = fid
+                    },
+                    onServerClosed = {
+                        activeOAuthServer = null
+                        activeOAuthFlowId = null
+                    },
+                )
+                if (ok) {
+                    customClientId = ""
+                    customClientSecret = ""
+                    client.model.showToast("checkmark.circle.fill", "已完成 ${instance.name} 的 OAuth 授权")
+                    onMutated()
+                }
+            } catch (_: CancellationException) {
+                // Cancelled by user or sheet closed
+            } catch (e: Exception) {
+                client.model.showToast("exclamationmark.triangle.fill", ManageClient.explain(e), isError = true)
+            } finally {
+                oauthBusy = false
+            }
+        }
+    }
+
+    fun openExternalUrl(raw: String) {
+        val url = raw.trim()
+        if (!url.startsWith("https://")) return
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.onFailure {
+            client.model.showToast("exclamationmark.triangle.fill", "无法打开浏览器链接", isError = true)
+        }
+    }
 
     fun patchPolicy(patch: Map<String, JSONValue>, doneMsg: String? = null) {
         scope.launch {
@@ -1422,6 +1815,7 @@ private fun McpV2DetailSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.desk,
+        tonalElevation = 0.dp,
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1469,6 +1863,19 @@ private fun McpV2DetailSheet(
                         }
                     }) { Text("检查连接") }
                 }
+                if (client.canEdit && instance.transport != "builtin") {
+                    QuietButton(enabled = client.busy == null, onClick = onOpenSync) {
+                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Text("跨机同步", modifier = Modifier.padding(start = 4.dp))
+                    }
+                }
+                val docsUrl = instance.docsUrl?.trim()?.takeIf { it.startsWith("https://") }
+                if (docsUrl != null) {
+                    QuietButton(onClick = { openExternalUrl(docsUrl) }) {
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Text("官方文档", modifier = Modifier.padding(start = 4.dp))
+                    }
+                }
                 if (client.canEdit && instance.actions.canForget) {
                     QuietButton(enabled = client.busy == null, onClick = {
                         scope.launch {
@@ -1500,6 +1907,134 @@ private fun McpV2DetailSheet(
                         onClick = { confirmRemove = true },
                         height = 34.dp,
                     ) { Text("删除", fontSize = 13.sp) }
+                }
+            }
+
+            // OAuth 2.1 授权卡片
+            val showOAuthCard = instance.id != "google" && (
+                instance.actions.canOAuth ||
+                    instance.authMode == "oauth" ||
+                    instance.oauth?.supported == true
+                )
+            if (showOAuthCard) {
+                val oauth = instance.oauth
+                val rawState = oauth?.state ?: "none"
+                val isAuthorized = rawState in setOf("connected", "authorized")
+                val isSigningIn = oauthBusy || rawState == "signing_in"
+                val (oaLabel, oaTone) = when {
+                    isSigningIn -> "授权中…" to StatusChipTone.Neutral
+                    rawState == "refreshing" -> "刷新授权中" to StatusChipTone.Neutral
+                    isAuthorized -> "已授权" to StatusChipTone.Good
+                    rawState == "expired" -> "授权已过期" to StatusChipTone.Attention
+                    else -> "未授权" to StatusChipTone.Attention
+                }
+                CardSection(title = "OAuth 2.1 授权") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            StatusChip(oaLabel, tone = oaTone)
+                            if (oauth?.hasCustomClient == true) {
+                                StatusChip("自定义 Client", tone = StatusChipTone.Neutral)
+                            }
+                            Spacer(Modifier.weight(1f))
+                            oauth?.expiresAt?.takeIf { it.isNotBlank() }?.let { exp ->
+                                Text("有效至 ${exp.take(10)}", fontSize = 11.5.sp, color = c.ink3)
+                            }
+                        }
+
+                        if (client.canEdit) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            ) {
+                                if (isSigningIn) {
+                                    QuietButton(onClick = {
+                                        val fid = activeOAuthFlowId ?: oauth?.flowId
+                                        activeOAuthServer?.cancel()
+                                        if (!fid.isNullOrBlank()) {
+                                            scope.launch {
+                                                if (client.run("oa-cancel-${instance.id}", "已取消授权") {
+                                                        client.cancelMcpOAuth(instance.id, fid)
+                                                    }
+                                                ) onMutated()
+                                            }
+                                        }
+                                    }) { Text("取消授权") }
+                                } else {
+                                    PillButton(
+                                        text = if (isAuthorized || rawState == "expired") "重新授权" else "连接并授权",
+                                        solid = !isAuthorized,
+                                        enabled = client.busy == null,
+                                        onClick = { startOAuth(force = isAuthorized || rawState == "expired") },
+                                    )
+                                    if (isAuthorized || rawState == "expired") {
+                                        DangerTintButton(
+                                            enabled = client.busy == null,
+                                            height = 34.dp,
+                                            onClick = {
+                                                scope.launch {
+                                                    if (client.run("oa-out-${instance.id}", "已断开 OAuth 授权") {
+                                                            client.signOutMcpOAuth(instance.id, instance.policy.revision)
+                                                        }
+                                                    ) onMutated()
+                                                }
+                                            },
+                                        ) { Text("断开授权", fontSize = 13.sp) }
+                                    }
+                                }
+                            }
+
+                            // 折叠式自定义 Client ID / Secret
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showCustomOAuth = !showCustomOAuth }
+                                    .padding(vertical = 4.dp),
+                            ) {
+                                Text(
+                                    "自定义 Client ID / Secret（可选）",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = c.ink2,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    imageVector = if (showCustomOAuth) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = null,
+                                    tint = c.ink3,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            if (showCustomOAuth) {
+                                OutlinedTextField(
+                                    value = customClientId,
+                                    onValueChange = { customClientId = it },
+                                    label = { Text("Client ID") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = customClientSecret,
+                                    onValueChange = { customClientSecret = it },
+                                    label = { Text("Client Secret（可选）") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                if (oauth?.hasCustomClient == true) {
+                                    QuietButton(
+                                        enabled = !oauthBusy && client.busy == null,
+                                        onClick = { startOAuth(force = true, clearCustomClient = true) },
+                                    ) { Text("清除自定义 Client 并重新授权", fontSize = 12.sp) }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1715,30 +2250,62 @@ private fun McpV2DetailSheet(
 
             if (instance.health.tools.isNotEmpty()) {
                 val hasExternalBinding = instance.bindings.any { it.mode == "native" }
+                val qTool = toolQuery.trim().lowercase(Locale.ROOT)
+                val filteredTools = if (qTool.isEmpty()) instance.health.tools else instance.health.tools.filter { t ->
+                    t.name.lowercase(Locale.ROOT).contains(qTool) ||
+                        t.description.orEmpty().lowercase(Locale.ROOT).contains(qTool)
+                }
+                val titleText = if (qTool.isNotEmpty()) {
+                    "工具权限 (${filteredTools.size}/${instance.health.tools.size})"
+                } else {
+                    "工具权限 (${instance.health.tools.size})"
+                }
                 CardSection(
-                    title = "工具权限 (${instance.health.tools.size})",
+                    title = titleText,
                     note = if (hasExternalBinding) "工具禁用仅对经由 hsocial McpHub 托管的会话强制生效；原生直连的 Agent 仍按自身配置运行。" else null,
                 ) {
-                    instance.health.tools.take(40).forEachIndexed { idx, tool ->
-                        if (idx > 0) RowDivider(inset = 16.dp)
-                        val isDisabled = tool.name in instance.policy.disabledTools
-                        CardRow(
-                            title = tool.name,
-                            detail = tool.description,
-                            trail = {
-                                if (client.canEdit && instance.actions.canEditPolicy) {
-                                    Switch(
-                                        checked = !isDisabled,
-                                        enabled = client.busy == null,
-                                        onCheckedChange = { enabled ->
-                                            val next = if (enabled) instance.policy.disabledTools.filterNot { it == tool.name }
-                                            else (instance.policy.disabledTools + tool.name).distinct()
-                                            patchPolicy(mapOf("disabledTools" to JSONValue.Array(next.map { it.json })))
-                                        },
-                                    )
-                                }
-                            },
-                        )
+                    if (instance.health.tools.size > 6) {
+                        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            OutlinedTextField(
+                                value = toolQuery,
+                                onValueChange = { toolQuery = it },
+                                placeholder = { Text("搜索工具名称或描述…", fontSize = 13.sp) },
+                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                trailingIcon = if (toolQuery.isNotEmpty()) ({
+                                    IconButton(onClick = { toolQuery = "" }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "清除", modifier = Modifier.size(16.dp))
+                                    }
+                                }) else null,
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        RowDivider(inset = 16.dp)
+                    }
+                    if (filteredTools.isEmpty()) {
+                        Text("没有匹配的工具", fontSize = 13.sp, color = c.ink3, modifier = Modifier.padding(14.dp))
+                    } else {
+                        filteredTools.take(80).forEachIndexed { idx, tool ->
+                            if (idx > 0) RowDivider(inset = 16.dp)
+                            val isDisabled = tool.name in instance.policy.disabledTools
+                            CardRow(
+                                title = tool.name,
+                                detail = tool.description,
+                                trail = {
+                                    if (client.canEdit && instance.actions.canEditPolicy) {
+                                        Switch(
+                                            checked = !isDisabled,
+                                            enabled = client.busy == null,
+                                            onCheckedChange = { enabled ->
+                                                val next = if (enabled) instance.policy.disabledTools.filterNot { it == tool.name }
+                                                else (instance.policy.disabledTools + tool.name).distinct()
+                                                patchPolicy(mapOf("disabledTools" to JSONValue.Array(next.map { it.json })))
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -1830,6 +2397,7 @@ private fun AddMcpV2Sheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.desk,
+        tonalElevation = 0.dp,
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -2071,7 +2639,7 @@ private fun MarketPage(client: ManageClient, onNavigate: (AppRoute) -> Unit) {
                 item {
                     CardSection(title = "工作台插件 (${workspaceApps.size})") {
                         workspaceApps.forEachIndexed { idx, item ->
-                            if (idx > 0) RowDivider(inset = 64.dp)
+                            if (idx > 0) RowDivider(inset = 74.dp)
                             val desc = descriptorById[item.id]
                             val isEnabled = desc?.enabled ?: (item.enabled == true)
                             val isInstalled = item.installed == true || desc != null
@@ -2079,7 +2647,11 @@ private fun MarketPage(client: ManageClient, onNavigate: (AppRoute) -> Unit) {
                             CardRow(
                                 title = item.name,
                                 detail = item.description,
-                                lead = { BrandTile(item.id, item.name, size = 38.dp) },
+                                lead = {
+                                    RemoteMarketIcon(url = item.safeIconUrl, size = 48.dp) {
+                                        BrandTile(item.id, item.name, size = 48.dp)
+                                    }
+                                },
                                 trail = {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         if (canOpen) {
@@ -2137,11 +2709,15 @@ private fun MarketPage(client: ManageClient, onNavigate: (AppRoute) -> Unit) {
                 item {
                     CardSection(title = "平台插件 (${platforms.size})") {
                         platforms.forEachIndexed { idx, item ->
-                            if (idx > 0) RowDivider(inset = 64.dp)
+                            if (idx > 0) RowDivider(inset = 74.dp)
                             CardRow(
                                 title = item.name,
                                 detail = item.description,
-                                lead = { BrandTile(item.id, item.name, size = 38.dp) },
+                                lead = {
+                                    RemoteMarketIcon(url = item.safeIconUrl, size = 48.dp) {
+                                        BrandTile(item.id, item.name, size = 48.dp)
+                                    }
+                                },
                                 trail = {
                                     when {
                                         item.builtin == true -> StatusChip("内置", tone = StatusChipTone.Neutral)

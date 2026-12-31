@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -65,7 +66,6 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -99,6 +99,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -119,17 +120,22 @@ import app.hsocial.mobile.core.PermissionMode
 import app.hsocial.mobile.core.PromptAttempt
 import app.hsocial.mobile.core.SessionDetail
 import app.hsocial.mobile.core.SessionEntry
+import app.hsocial.mobile.core.WikiQuickTrigger
+import app.hsocial.mobile.core.effortDisplay
 import app.hsocial.mobile.core.json
+import app.hsocial.mobile.designsystem.AgentMark
 import app.hsocial.mobile.designsystem.Format
 import app.hsocial.mobile.designsystem.GlassCircleButton
+import app.hsocial.mobile.designsystem.LogoOrbitLoader
 import app.hsocial.mobile.designsystem.MarkdownText
 import app.hsocial.mobile.designsystem.QuietButton
 import app.hsocial.mobile.designsystem.SecondaryRingButton
 import app.hsocial.mobile.designsystem.SolidPrimaryButton
+import app.hsocial.mobile.designsystem.SquareSpinner
 import app.hsocial.mobile.designsystem.StatusChip
 import app.hsocial.mobile.designsystem.StatusChipTone
 import app.hsocial.mobile.designsystem.Theme
-import app.hsocial.mobile.designsystem.TypingDots
+import app.hsocial.mobile.designsystem.hsocialOrbitColor
 import app.hsocial.mobile.designsystem.surfaceCard
 import app.hsocial.mobile.features.conversation.ArtifactLink
 import app.hsocial.mobile.features.conversation.BotPresentationCache
@@ -140,6 +146,8 @@ import app.hsocial.mobile.features.conversation.SessionTurn
 import app.hsocial.mobile.features.conversation.ThreadBlock
 import app.hsocial.mobile.features.files.DeviceInboxSheet
 import app.hsocial.mobile.features.files.FileDraftController
+import app.hsocial.mobile.features.wiki.WikiQuickPickerSheet
+import app.hsocial.mobile.features.wiki.applyWikiReferenceToDraft
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -165,6 +173,7 @@ fun SessionDetailScreen(
     val c = Theme.colors
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val uiTick by model.uiTick.collectAsState()
 
@@ -201,21 +210,26 @@ fun SessionDetailScreen(
         }
     }
 
-    // Git 分支与改动摘要
+    // Git 分支与改动摘要（透传隔离 worktreePath）
     val projectId = detail?.projectId ?: digest?.projectId
-    var branchState by remember(hostId, projectId) { mutableStateOf<GitBranchesState?>(null) }
-    var changesSummary by remember(hostId, projectId) { mutableStateOf<GitChangesSummary?>(null) }
+    val worktreePath = detail?.worktreePath ?: digest?.worktreePath
+    val worktreeBranch = detail?.worktreeBranch ?: digest?.worktreeBranch
+    val worktreeRemoved = detail?.worktreeRemoved == true || digest?.worktreeRemoved == true
+    val activeWorktreePath = worktreePath?.takeIf { !worktreeRemoved }
+
+    var branchState by remember(hostId, projectId, activeWorktreePath) { mutableStateOf<GitBranchesState?>(null) }
+    var changesSummary by remember(hostId, projectId, activeWorktreePath) { mutableStateOf<GitChangesSummary?>(null) }
     var gitRev by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(hostId, projectId, usable, running, gitRev) {
+    LaunchedEffect(hostId, projectId, activeWorktreePath, usable, running, gitRev) {
         val t = target ?: return@LaunchedEffect
         val pid = projectId ?: return@LaunchedEffect
         if (!t.usable) return@LaunchedEffect
         runCatching {
-            val br = model.gitBranches(t, pid, summaryOnly = true)
+            val br = model.gitBranches(t, pid, summaryOnly = true, worktreePath = activeWorktreePath)
             branchState = br
-            if (!running && br.shareGit == true && t.canConfirmWrites) {
-                changesSummary = model.reviewChanges<GitChangesSummary>(t, pid)
+            if (!running && br.shareGit == true && t.canConfirmWrites && (activeWorktreePath == null || t.hasFullAccess)) {
+                changesSummary = model.reviewChanges<GitChangesSummary>(t, pid, worktreePath = activeWorktreePath)
             }
         }
     }
@@ -236,6 +250,29 @@ fun SessionDetailScreen(
     var showFilesSheet by remember { mutableStateOf(false) }
     var showInfoSheet by remember { mutableStateOf(false) }
     var showInboxPicker by remember { mutableStateOf(false) }
+    var showWikiPicker by remember { mutableStateOf(false) }
+    var wikiInitialQuery by remember { mutableStateOf("") }
+    var dismissedWikiTrigger by remember(sessionId) { mutableStateOf<String?>(null) }
+    var showRemoveWorktree by remember { mutableStateOf(false) }
+    var showWorkflowTopology by remember(sessionId) { mutableStateOf(false) }
+
+    fun openModelPicker() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        showModelPicker = true
+    }
+
+    LaunchedEffect(draft, usable) {
+        val detected = WikiQuickTrigger.detect(draft)
+        if (detected == null) {
+            dismissedWikiTrigger = null
+        } else if (usable && !showWikiPicker && dismissedWikiTrigger != draft) {
+            wikiInitialQuery = detected
+            showWikiPicker = true
+        }
+    }
+    var workflowInitialNodeKey by remember(sessionId) { mutableStateOf<String?>(null) }
+    var showDelegateSheet by remember(sessionId) { mutableStateOf(false) }
     var confirmFullAccess by remember { mutableStateOf(false) }
     var selectableText by remember { mutableStateOf<String?>(null) }
     var scrollToBottomToken by remember(sessionId) { mutableIntStateOf(0) }
@@ -422,6 +459,10 @@ fun SessionDetailScreen(
     }
     val childSessions = model.childSessions(hostId, viaHostId, sessionId)
     val siblingSessions = parentSession?.let { model.childSessions(hostId, viaHostId, it.id) }.orEmpty()
+    val workflowGraph = remember(uiTick, hostId, viaHostId, detail, running) {
+        detail?.let { model.workflowGraph(hostId, viaHostId, it, running) }
+    }
+    val workflowNodeCount = workflowGraph?.workers?.size ?: 0
     val lastAssistantSummary = entries.lastOrNull { it.kind == EntryKind.assistant && !it.text.isNullOrBlank() }?.text
     val canReportToParent = parentSession != null && !running && !lastAssistantSummary.isNullOrBlank() && usable
 
@@ -575,7 +616,7 @@ fun SessionDetailScreen(
                                 leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
                                 onClick = {
                                     showTitleMenu = false
-                                    onNavigate(AppRoute.File(f.hostId, f.viaHostId, f.file.relPath, f.file.name))
+                                    onNavigate(AppRoute.File(f.hostId, f.viaHostId, f.file.relPath, f.file.name, sessionId = sessionId, worktreePath = activeWorktreePath, projectId = projectId))
                                 },
                             )
                         }
@@ -632,7 +673,7 @@ fun SessionDetailScreen(
                         DropdownMenuItem(
                             text = { Text("切换模型") },
                             leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
-                            onClick = { showContextMenu = false; showModelPicker = true },
+                            onClick = { showContextMenu = false; openModelPicker() },
                         )
                     }
                 }
@@ -647,6 +688,29 @@ fun SessionDetailScreen(
                     onClick = { showMoreMenu = true },
                 )
                 DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                    if (detail != null && workflowNodeCount > 0) {
+                        DropdownMenuItem(
+                            text = { Text("工作流拓扑（$workflowNodeCount 节点）") },
+                            leadingIcon = { Icon(Icons.Rounded.AccountTree, contentDescription = null) },
+                            onClick = {
+                                showMoreMenu = false
+                                workflowInitialNodeKey = null
+                                showWorkflowTopology = true
+                            },
+                        )
+                    }
+                    if (detail != null) {
+                        DropdownMenuItem(
+                            text = { Text("委派子智能体并行执行…") },
+                            leadingIcon = { Icon(Icons.Rounded.Hub, contentDescription = null) },
+                            enabled = usable,
+                            onClick = {
+                                showMoreMenu = false
+                                showDelegateSheet = true
+                            },
+                        )
+                        HorizontalDivider()
+                    }
                     DropdownMenuItem(
                         text = { Text("文件（${if (deviceFiles.isEmpty()) "无" else "${deviceFiles.size}"}）") },
                         leadingIcon = { Icon(Icons.Rounded.Folder, contentDescription = null) },
@@ -669,7 +733,7 @@ fun SessionDetailScreen(
                     DropdownMenuItem(
                         text = { Text("模型与思考强度") },
                         leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
-                        onClick = { showMoreMenu = false; showModelPicker = true },
+                        onClick = { showMoreMenu = false; openModelPicker() },
                     )
                     if (detail != null && !running) {
                         DropdownMenuItem(
@@ -705,6 +769,16 @@ fun SessionDetailScreen(
                     )
                 }
             }
+        }
+
+        // 隔离 Worktree 紧凑横幅
+        if (worktreePath != null) {
+            WorktreeBanner(
+                branchLabel = worktreeBranch ?: worktreePath.substringAfterLast('/'),
+                removed = worktreeRemoved,
+                canRemove = !worktreeRemoved && target?.usable == true && target.hasFullAccess && projectId != null,
+                onRemoveClick = { showRemoveWorktree = true },
+            )
         }
 
         // 内联搜索栏
@@ -743,6 +817,13 @@ fun SessionDetailScreen(
             },
             remoteLinkedSessions = remoteLinkedSessions,
             onOpenRemoteSession = { th, tv, tsid -> onNavigate(AppRoute.Session(th, tv, tsid)) },
+            workflowNodeCount = workflowNodeCount,
+            onOpenWorkflow = if (detail != null && workflowNodeCount > 0) {
+                {
+                    workflowInitialNodeKey = null
+                    showWorkflowTopology = true
+                }
+            } else null,
             canReportToParent = canReportToParent,
             reporting = reportingParent,
             onOpenSession = { sid -> onNavigate(AppRoute.Session(hostId, viaHostId, sid)) },
@@ -901,7 +982,7 @@ fun SessionDetailScreen(
             when {
                 detail == null && loading -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, color = c.ink)
+                        SquareSpinner(size = 26.dp, remote = viaHostId != null)
                     }
                 }
                 detail == null -> {
@@ -952,7 +1033,19 @@ fun SessionDetailScreen(
                                 turn = turn,
                                 collabSnapshots = collabSnapshots,
                                 onSelectText = { selectableText = it },
-                                onOpenFile = { link -> onNavigate(AppRoute.File(hostId, viaHostId, link.path, link.name)) },
+                                onOpenFile = { link ->
+                                    onNavigate(
+                                        AppRoute.File(
+                                            hostId = hostId,
+                                            viaHostId = viaHostId,
+                                            target = link.path,
+                                            name = link.name,
+                                            sessionId = sessionId,
+                                            worktreePath = activeWorktreePath,
+                                            projectId = projectId,
+                                        ),
+                                    )
+                                },
                                 onJumpCollab = { cm -> jumpToCollab(cm) },
                                 onOpenWatchTarget = { wt ->
                                     val route = wt.hostId?.takeIf { it.isNotBlank() && it != "local" && it != hostId }?.let { resolvePeerRoute(it) }
@@ -990,8 +1083,15 @@ fun SessionDetailScreen(
                         val lastBlock = turns.lastOrNull()?.blocks?.lastOrNull()
                         if (running && !needsAnswer && (detail.retry != null || lastBlock?.showsActivity != true) && searchQuery.isEmpty()) {
                             item(key = "running_indicator") {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    TypingDots()
+                                Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    LogoOrbitLoader(
+                                        size = 24.dp,
+                                        loading = true,
+                                        tint = hsocialOrbitColor(remote = viaHostId != null),
+                                        backgroundColor = c.card,
+                                    ) {
+                                        AgentMark(agentId = agentId, size = 14.dp)
+                                    }
                                     Text(detail.retry?.label ?: "思考中…", fontSize = 13.sp, color = c.ink3)
                                 }
                             }
@@ -1242,10 +1342,17 @@ fun SessionDetailScreen(
                     onPickFile = { filePicker.launch(arrayOf("*/*")) },
                     onPickPhoto = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                     onOpenInbox = { showInboxPicker = true },
+                    onPickWiki = {
+                        wikiInitialQuery = ""
+                        showWikiPicker = true
+                    },
+                    onDelegateSubAgent = if (detail != null) {
+                        { showDelegateSheet = true }
+                    } else null,
                     onChangePermission = { mode ->
                         scope.launch { model.updateSession(hostId, viaHostId, sessionId, permissionMode = mode) }
                     },
-                    onTapModel = { showModelPicker = true },
+                    onTapModel = ::openModelPicker,
                     onSend = ::sendFollowUp,
                     onStop = { scope.launch { model.cancel(hostId, viaHostId, sessionId) } },
                 )
@@ -1274,9 +1381,10 @@ fun SessionDetailScreen(
             target = target,
             projectId = projectId,
             projectName = detail?.projectName ?: digest?.projectName ?: "项目",
-            onLoadBranches = { model.gitBranches(target, projectId) },
+            worktreePath = activeWorktreePath,
+            onLoadBranches = { model.gitBranches(target, projectId, worktreePath = activeWorktreePath) },
             onSwitchBranch = { st, kind, name ->
-                model.gitSwitch(target, st, kind, name)
+                model.gitSwitch(target, st, kind, name, worktreePath = activeWorktreePath)
                 gitRev++
             },
             onDismiss = { showBranches = false },
@@ -1288,14 +1396,57 @@ fun SessionDetailScreen(
             target = target,
             projectId = projectId,
             shared = branchState?.shareGit == true,
-            onLoadSummary = { model.reviewChanges(target, projectId) },
-            onLoadPatch = { rel, staged -> model.reviewChanges<GitDiffPayload>(target, projectId, rel, staged) },
+            model = model,
+            worktreePath = activeWorktreePath,
+            onLoadSummary = { model.reviewChanges(target, projectId, worktreePath = activeWorktreePath) },
+            onLoadPatch = { rel, staged -> model.reviewChanges<GitDiffPayload>(target, projectId, rel, staged, worktreePath = activeWorktreePath) },
+            onMutated = { gitRev++ },
             onDismiss = { showChanges = false },
         )
     }
 
+    if (showRemoveWorktree && target != null && projectId != null && worktreePath != null && !worktreeRemoved) {
+        RemoveWorktreeDialog(
+            branchName = worktreeBranch ?: worktreePath.substringAfterLast('/'),
+            worktreePath = worktreePath,
+            onRemove = { deleteBranch, force, confirmDeliverablesLoss ->
+                model.gitWorktreeClient(hostId, viaHostId).removeWorktree(
+                    projectId = projectId,
+                    worktreePath = worktreePath,
+                    confirmed = true,
+                    deleteBranch = deleteBranch,
+                    force = force,
+                    confirmDeliverablesLoss = confirmDeliverablesLoss,
+                )
+                showRemoveWorktree = false
+                gitRev++
+                model.loadSession(hostId, viaHostId, sessionId)
+                model.showToast("trash", "已安全移除 Worktree")
+            },
+            onDismiss = { showRemoveWorktree = false },
+        )
+    }
+
+    if (showWikiPicker && target != null) {
+        WikiQuickPickerSheet(
+            model = model,
+            hostId = hostId,
+            viaHostId = viaHostId,
+            initialQuery = wikiInitialQuery,
+            onInsertReference = { formatted ->
+                draft = applyWikiReferenceToDraft(draft, formatted)
+                showWikiPicker = false
+                dismissedWikiTrigger = null
+            },
+            onDismiss = {
+                showWikiPicker = false
+                dismissedWikiTrigger = draft
+            },
+        )
+    }
+
     if (showFilesSheet) {
-        ModalBottomSheet(onDismissRequest = { showFilesSheet = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk) {
+        ModalBottomSheet(onDismissRequest = { showFilesSheet = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk, tonalElevation = 0.dp) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("该设备产出文件", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = c.ink)
@@ -1315,7 +1466,17 @@ fun SessionDetailScreen(
                                 .background(c.card)
                                 .clickable {
                                     showFilesSheet = false
-                                    onNavigate(AppRoute.File(f.hostId, f.viaHostId, f.file.relPath, f.file.name))
+                                    onNavigate(
+                                        AppRoute.File(
+                                            hostId = f.hostId,
+                                            viaHostId = f.viaHostId,
+                                            target = f.file.relPath,
+                                            name = f.file.name,
+                                            sessionId = sessionId,
+                                            worktreePath = activeWorktreePath,
+                                            projectId = projectId,
+                                        ),
+                                    )
                                 }
                                 .padding(12.dp),
                         ) {
@@ -1333,7 +1494,7 @@ fun SessionDetailScreen(
     }
 
     if (showInfoSheet) {
-        ModalBottomSheet(onDismissRequest = { showInfoSheet = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk) {
+        ModalBottomSheet(onDismissRequest = { showInfoSheet = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk, tonalElevation = 0.dp) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("对话信息", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = c.ink)
@@ -1347,7 +1508,7 @@ fun SessionDetailScreen(
                     SessionInfoRow("项目", detail?.projectName ?: digest?.projectName ?: "无")
                     SessionInfoRow("智能体", agentName)
                     SessionInfoRow("模型", modelDisplayName)
-                    SessionInfoRow("思考强度", effortDisplay(effort) ?: "默认")
+                    SessionInfoRow("思考强度", effort?.takeIf(String::isNotBlank)?.let(::effortDisplay) ?: "默认")
                     SessionInfoRow("手机执行权限", permissionMode.label)
                     SessionInfoRow("消息条数", "${entries.size}")
                     SessionInfoRow("对话 ID", sessionId)
@@ -1359,6 +1520,48 @@ fun SessionDetailScreen(
 
     if (showInboxPicker && target != null) {
         DeviceInboxSheet(model = model, target = target, choose = { fileDraft.addExisting(it) }, onDismiss = { showInboxPicker = false })
+    }
+
+    if (showWorkflowTopology && detail != null) {
+        WorkflowTopologySheet(
+            model = model,
+            hostId = hostId,
+            viaHostId = viaHostId,
+            session = detail,
+            parentRunning = running,
+            initialNodeKey = workflowInitialNodeKey,
+            onOpenFullSession = { th, tv, tsid ->
+                showWorkflowTopology = false
+                if (!(th == hostId && tsid == sessionId)) {
+                    onNavigate(AppRoute.Session(th, tv, tsid))
+                }
+            },
+            onDelegateSubAgent = if (usable) {
+                {
+                    showWorkflowTopology = false
+                    showDelegateSheet = true
+                }
+            } else null,
+            onDismiss = { showWorkflowTopology = false },
+        )
+    }
+
+    if (showDelegateSheet && detail != null) {
+        SubAgentDelegateSheet(
+            model = model,
+            hostId = hostId,
+            viaHostId = viaHostId,
+            parentSession = detail,
+            installedAgents = installedAgents,
+            hasLatestReply = !lastAssistantSummary.isNullOrBlank(),
+            onDelegated = { result ->
+                showDelegateSheet = false
+                val firstCreatedId = result.createdSessionIds.firstOrNull()
+                workflowInitialNodeKey = firstCreatedId?.let { "$hostId:$it" }
+                showWorkflowTopology = true
+            },
+            onDismiss = { showDelegateSheet = false },
+        )
     }
 
     selectableText?.let { txt ->
@@ -1632,9 +1835,9 @@ private fun WorkGroupView(entries: List<SessionEntry>) {
             }
             Text(summary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             when {
-                runningTools.isNotEmpty() -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TypingDots(dotSize = 2.4.dp)
-                    Text("${runningTools.size} 项执行中", fontSize = 11.sp, color = c.ink3)
+                runningTools.isNotEmpty() -> Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (tools.isEmpty()) SquareSpinner(size = 12.dp)
+                    Text("${runningTools.size} 项执行中", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = c.attentionText)
                 }
                 failedCount > 0 -> Text("$failedCount 失败", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = c.danger)
                 else -> Box(
@@ -1687,7 +1890,7 @@ private fun WorkGroupView(entries: List<SessionEntry>) {
                                         .padding(horizontal = 6.dp, vertical = 2.dp),
                                 )
                                 when {
-                                    isRunning -> TypingDots(dotSize = 2.2.dp)
+                                    isRunning -> Text("执行中", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = c.attentionText)
                                     isFailed -> Text("失败", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = c.danger)
                                     else -> {
                                         e.durationMs?.takeIf { it >= 500.0 }?.let { ms ->

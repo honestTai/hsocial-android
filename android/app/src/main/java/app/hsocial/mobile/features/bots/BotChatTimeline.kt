@@ -57,12 +57,14 @@ import app.hsocial.mobile.designsystem.DangerTintButton
 import app.hsocial.mobile.designsystem.IconTile
 import app.hsocial.mobile.designsystem.MarkdownText
 import app.hsocial.mobile.designsystem.QuietButton
+import app.hsocial.mobile.designsystem.AgentMark
+import app.hsocial.mobile.designsystem.HsocialBrandMark
+import app.hsocial.mobile.designsystem.LogoOrbitLoader
 import app.hsocial.mobile.designsystem.SecondaryRingButton
 import app.hsocial.mobile.designsystem.SolidPrimaryButton
 import app.hsocial.mobile.designsystem.StatusChip
 import app.hsocial.mobile.designsystem.StatusChipTone
 import app.hsocial.mobile.designsystem.Theme
-import app.hsocial.mobile.designsystem.TypingDots
 import app.hsocial.mobile.designsystem.surfaceCard
 import app.hsocial.mobile.features.conversation.ArtifactLink
 import app.hsocial.mobile.features.conversation.ArtifactLinkExtractor
@@ -332,8 +334,18 @@ fun BotChatTimeline(
 
         if (running) {
             item(key = "bot_streaming") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TypingDots()
+                Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LogoOrbitLoader(
+                        size = 24.dp,
+                        loading = true,
+                        backgroundColor = c.card,
+                    ) {
+                        if (bot.agentId.isNotBlank()) {
+                            AgentMark(agentId = bot.agentId, size = 14.dp)
+                        } else {
+                            HsocialBrandMark(size = 14.dp)
+                        }
+                    }
                     Text(
                         text = if (!runningToolTitle.isNullOrBlank()) "正在执行：$runningToolTitle…" else "思考中…",
                         fontSize = 13.sp,

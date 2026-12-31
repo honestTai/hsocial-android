@@ -1042,6 +1042,11 @@ class HostRuntime(
                 delegateRole,
                 remoteOrigin,
                 activeCollab,
+                worktreePath = detail.worktreePath,
+                worktreeBranch = detail.worktreeBranch,
+                worktreeRemoved = detail.worktreeRemoved,
+                archived = detail.archived,
+                failed = entries.lastOrNull()?.kind == EntryKind.error,
             )
         }
 

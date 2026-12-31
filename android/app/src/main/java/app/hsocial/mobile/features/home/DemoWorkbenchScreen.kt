@@ -565,6 +565,7 @@ fun DemoWorkbenchScreen(
             onDismissRequest = { showArtifactSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = c.desk,
+            tonalElevation = 0.dp,
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -613,6 +614,8 @@ private fun DemoDeviceCard(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         color = c.card,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
         border = BorderStroke(if (selected) 1.5.dp else 0.5.dp, if (selected) c.ink else c.line),
         modifier = modifier,
     ) {

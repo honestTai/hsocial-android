@@ -69,8 +69,10 @@ import app.hsocial.mobile.core.CollabMeta
 import app.hsocial.mobile.core.CollabTargetRef
 import app.hsocial.mobile.core.SessionEntry
 import app.hsocial.mobile.designsystem.AgentMark
+import app.hsocial.mobile.designsystem.LogoOrbitLoader
+import app.hsocial.mobile.designsystem.SquareSpinner
 import app.hsocial.mobile.designsystem.Theme
-import app.hsocial.mobile.designsystem.TypingDots
+import app.hsocial.mobile.designsystem.hsocialOrbitColor
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.util.Locale
@@ -145,44 +147,35 @@ enum class ToolRuntimeKind(
 }
 
 /**
- * 光学统一 24dp 语义品牌图标底块：识别 Python / TS / Node / Rust / Git / Docker / MCP 等生态标；
- * 仅在 loading=true 时挂载 GPU graphicsLayer 旋转微弧（空闲行零 InfiniteTransition 分配）。
+ * 光学统一 24dp 语义品牌图标底块（基于 LogoOrbitLoader）：
+ * 识别 Python / TS / Node / Rust / Git / Docker / MCP 等生态标；
+ * 仅在 loading=true 时渲染同心圆角方外圈流光（空闲行零 InfiniteTransition 分配、零阴影）。
  */
 @Composable
 fun ToolRuntimeTile(
     runtime: ToolRuntimeKind,
     loading: Boolean = false,
     failed: Boolean = false,
+    remote: Boolean = false,
     size: Dp = 24.dp,
     modifier: Modifier = Modifier,
 ) {
     val c = Theme.colors
-    val corner = RoundedCornerShape(size * 0.29f)
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier.size(size),
+    LogoOrbitLoader(
+        size = size,
+        loading = loading && !failed,
+        tint = hsocialOrbitColor(remote = remote),
+        cornerRadius = (size * 0.28f).coerceAtLeast(4.dp),
+        strokeWidth = (size * 0.095f).coerceIn(1.5.dp, 2.2.dp),
+        backgroundColor = if (failed) c.dangerTint else c.subtle,
+        borderColor = if (failed) c.dangerBorder else c.lineSubtle,
+        borderWidth = 1.dp,
+        modifier = modifier,
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(size)
-                .clip(corner)
-                .background(if (failed) c.dangerTint else c.subtle)
-                .border(0.5.dp, if (failed) c.dangerBorder else c.lineSubtle, corner),
-        ) {
-            if (failed) {
-                Icon(Icons.Rounded.Error, contentDescription = null, tint = c.danger, modifier = Modifier.size(size * 0.56f))
-            } else {
-                RuntimeGlyph(runtime = runtime, size = size)
-            }
-        }
-
-        if (loading && !failed) {
-            OrbitalMicroArc(
-                colorA = runtime.ringColorA,
-                colorB = runtime.ringColorB,
-                size = size + 4.dp,
-            )
+        if (failed) {
+            Icon(Icons.Rounded.Error, contentDescription = null, tint = c.danger, modifier = Modifier.size(size * 0.54f))
+        } else {
+            RuntimeGlyph(runtime = runtime, size = size)
         }
     }
 }
@@ -262,38 +255,6 @@ private fun RuntimeGlyph(runtime: ToolRuntimeKind, size: Dp) {
         ToolRuntimeKind.Mcp -> Icon(Icons.Rounded.Inventory2, contentDescription = null, tint = Color(0xFF6D5EF6), modifier = Modifier.size(size * 0.54f))
         ToolRuntimeKind.Browser -> Icon(Icons.Rounded.Language, contentDescription = null, tint = c.link, modifier = Modifier.size(size * 0.56f))
         ToolRuntimeKind.Shell -> Icon(Icons.Rounded.Terminal, contentDescription = null, tint = c.ink2, modifier = Modifier.size(size * 0.54f))
-    }
-}
-
-@Composable
-private fun OrbitalMicroArc(colorA: Color, colorB: Color, size: Dp) {
-    val transition = rememberInfiniteTransition(label = "tool_orbit")
-    val angle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "orbit_angle",
-    )
-    Canvas(
-        modifier = Modifier
-            .size(size)
-            .graphicsLayer { rotationZ = angle },
-    ) {
-        drawArc(
-            brush = Brush.sweepGradient(
-                0f to Color.Transparent,
-                0.22f to colorA,
-                0.34f to colorB,
-                0.35f to Color.Transparent,
-            ),
-            startAngle = 0f,
-            sweepAngle = 122f,
-            useCenter = false,
-            style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round),
-        )
     }
 }
 
@@ -538,8 +499,8 @@ fun CollabRelayGroup(
                 modifier = Modifier.weight(1f),
             )
             if (runningCount > 0) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TypingDots(dotSize = 2.4.dp)
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SquareSpinner(size = 12.dp, remote = isDeviceGroup)
                     Text("$runningCount 运行中", fontSize = 11.sp, color = c.ink3)
                 }
             } else {
@@ -681,19 +642,28 @@ fun CollabRelayCard(
                 )
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f),
                 ) {
-                    if (collab.isDevice) {
-                        Icon(
-                            imageVector = platformDeviceIcon(collab.targetHost?.platform, collab.targetHost?.headless),
-                            contentDescription = null,
-                            tint = c.ink2,
-                            modifier = Modifier.size(12.5.dp),
-                        )
-                    } else {
-                        AgentMark(agentId = resolvedAgent ?: "codex", size = 13.5.dp)
+                    LogoOrbitLoader(
+                        size = 20.dp,
+                        loading = collab.isRunning,
+                        tint = hsocialOrbitColor(remote = collab.isDevice),
+                        backgroundColor = c.subtle,
+                        borderColor = c.lineSubtle,
+                        borderWidth = 0.8.dp,
+                    ) {
+                        if (collab.isDevice) {
+                            Icon(
+                                imageVector = platformDeviceIcon(collab.targetHost?.platform, collab.targetHost?.headless),
+                                contentDescription = null,
+                                tint = c.ink2,
+                                modifier = Modifier.size(11.5.dp),
+                            )
+                        } else {
+                            AgentMark(agentId = resolvedAgent ?: "codex", size = 12.dp)
+                        }
                     }
                     Text(
                         targetPrimary,
@@ -706,14 +676,12 @@ fun CollabRelayCard(
                 }
 
                 if (collab.isRunning) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TypingDots(dotSize = 2.2.dp)
-                        Text(
-                            text = if (elapsedSec > 0) "${elapsedSec}s" else "进行中",
-                            fontSize = 11.sp,
-                            color = c.ink3,
-                        )
-                    }
+                    Text(
+                        text = if (elapsedSec > 0) "${elapsedSec}s" else "进行中",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = hsocialOrbitColor(remote = collab.isDevice),
+                    )
                 } else {
                     collab.formattedDuration?.let { dur ->
                         Text(dur, fontSize = 11.sp, color = c.faint)
@@ -838,7 +806,7 @@ fun CollabProbePill(collab: CollabMeta, modifier: Modifier = Modifier) {
             modifier = Modifier.weight(1f),
         )
         if (collab.isRunning) {
-            TypingDots(dotSize = 2.4.dp)
+            SquareSpinner(size = 12.dp, remote = collab.isDevice)
         } else {
             collab.formattedDuration?.let { Text(it, fontSize = 11.sp, color = c.faint) }
         }
@@ -903,15 +871,24 @@ fun CollabLiveDock(
 
             CollabSignalConduit(isDevice = collab.isDevice, direction = collab.direction, status = "running", width = 26.dp)
 
-            if (collab.isDevice) {
-                Icon(
-                    platformDeviceIcon(collab.targetHost?.platform, collab.targetHost?.headless),
-                    contentDescription = null,
-                    tint = c.ink2,
-                    modifier = Modifier.size(13.dp),
-                )
-            } else {
-                AgentMark(agentId = resolvedAgent ?: "codex", size = 13.dp)
+            LogoOrbitLoader(
+                size = 20.dp,
+                loading = true,
+                tint = hsocialOrbitColor(remote = collab.isDevice),
+                backgroundColor = c.subtle,
+                borderColor = c.lineSubtle,
+                borderWidth = 0.8.dp,
+            ) {
+                if (collab.isDevice) {
+                    Icon(
+                        platformDeviceIcon(collab.targetHost?.platform, collab.targetHost?.headless),
+                        contentDescription = null,
+                        tint = c.ink2,
+                        modifier = Modifier.size(11.5.dp),
+                    )
+                } else {
+                    AgentMark(agentId = resolvedAgent ?: "codex", size = 12.dp)
+                }
             }
 
             Text(primaryLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -929,11 +906,11 @@ fun CollabLiveDock(
                 )
             }
 
-            TypingDots(dotSize = 2.2.dp)
             Text(
                 text = if (elapsedSec > 0) "${elapsedSec}s" else "进行中",
                 fontSize = 11.sp,
-                color = c.ink3,
+                fontWeight = FontWeight.Medium,
+                color = hsocialOrbitColor(remote = collab.isDevice),
             )
 
             if (snapshot?.canJump == true) {

@@ -221,7 +221,7 @@ class WorkspaceTest {
         assertTrue(snapshot.signedOut("a"))
         assertFalse(snapshot.signedOut("b"))
         assertFalse(snapshot.signedOut("unknown"))
-        assertEquals(10, ManagePage.hub.size)
+        assertEquals(11, ManagePage.hub.size)
         assertEquals(PermissionMode.full, ManagePage.projects.needs)
         assertEquals(PermissionMode.readonly, ManagePage.tools.needs)
         assertEquals("src", ManagePage.folder("p", "repo", "folder/src").title)

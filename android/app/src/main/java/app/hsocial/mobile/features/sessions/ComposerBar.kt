@@ -9,8 +9,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -18,7 +21,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bolt
@@ -35,7 +41,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -47,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,7 +64,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,10 +75,14 @@ import androidx.compose.ui.unit.sp
 import app.hsocial.mobile.core.AgentInfo
 import app.hsocial.mobile.core.ControlTarget
 import app.hsocial.mobile.core.PermissionMode
+import app.hsocial.mobile.core.effortDisplay
 import app.hsocial.mobile.designsystem.AgentMark
+import app.hsocial.mobile.designsystem.EffortSlider
 import app.hsocial.mobile.designsystem.HostGlyph
 import app.hsocial.mobile.designsystem.QuietButton
+import app.hsocial.mobile.designsystem.SquareSpinner
 import app.hsocial.mobile.designsystem.Theme
+import app.hsocial.mobile.designsystem.resolveEffortOptions
 
 enum class TaskStarter(
     val title: String,
@@ -103,16 +116,6 @@ data class AttachedFilePill(
     val name: String,
 )
 
-fun effortDisplay(raw: String?): String? = when (raw?.lowercase()) {
-    null, "" -> null
-    "low" -> "Low"
-    "medium" -> "Medium"
-    "high" -> "High"
-    "xhigh", "extra", "extra_high" -> "Extra"
-    "max" -> "Max"
-    else -> raw
-}
-
 /**
  * 统一悬浮输入区（1:1 复刻 iOS ComposerView.swift，供 SessionDetailScreen 与 NewSessionScreen 共用）。
  */
@@ -141,6 +144,8 @@ fun ComposerBar(
     onPickFile: (() -> Unit)? = null,
     onPickPhoto: (() -> Unit)? = null,
     onOpenInbox: (() -> Unit)? = null,
+    onPickWiki: (() -> Unit)? = null,
+    onDelegateSubAgent: (() -> Unit)? = null,
     onChangePermission: (PermissionMode) -> Unit,
     onTapModel: () -> Unit,
     onSend: () -> Unit,
@@ -149,6 +154,7 @@ fun ComposerBar(
 ) {
     val c = Theme.colors
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var focused by remember { mutableStateOf(false) }
     var showPlusMenu by remember { mutableStateOf(false) }
     var showPermMenu by remember { mutableStateOf(false) }
@@ -320,6 +326,28 @@ fun ComposerBar(
                                     onClick = { showPlusMenu = false; onOpenInbox() },
                                 )
                             }
+                            if (onPickWiki != null) {
+                                DropdownMenuItem(
+                                    text = { Text("引用 Wiki 词条") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null) },
+                                    enabled = target.usable,
+                                    onClick = {
+                                        showPlusMenu = false
+                                        focusManager.clearFocus(force = true)
+                                        keyboardController?.hide()
+                                        onPickWiki()
+                                    },
+                                )
+                            }
+                            HorizontalDivider()
+                        }
+                        if (onDelegateSubAgent != null) {
+                            DropdownMenuItem(
+                                text = { Text("委派子智能体并行执行…") },
+                                leadingIcon = { Icon(Icons.Rounded.AccountTree, contentDescription = null) },
+                                enabled = target?.usable == true,
+                                onClick = { showPlusMenu = false; onDelegateSubAgent() },
+                            )
                             HorizontalDivider()
                         }
                         DropdownMenuItem(
@@ -422,13 +450,14 @@ fun ComposerBar(
                             .clip(CircleShape)
                             .background(c.subtle)
                             .clickable {
-                                focusManager.clearFocus()
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
                                 onTapModel()
                             }
                             .padding(horizontal = 9.dp),
                     ) {
                         AgentMark(agentId, size = 15.dp)
-                        val eff = effortDisplay(effortLabel)
+                        val eff = effortLabel?.takeIf(String::isNotBlank)?.let(::effortDisplay)
                         val label = if (eff != null) "$modelName · $eff" else modelName
                         Text(
                             text = label,
@@ -483,7 +512,7 @@ fun ComposerBar(
                             },
                     ) {
                         if (sending) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(16.dp))
+                            SquareSpinner(size = 16.dp, tint = Color.White, strokeWidth = 1.8.dp)
                         } else {
                             Icon(
                                 Icons.Rounded.ArrowUpward,
@@ -559,18 +588,35 @@ fun ModelPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val c = Theme.colors
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.78f).dp
     var showAllModels by remember(agent?.id) { mutableStateOf(false) }
     var pickingAgent by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+    LaunchedEffect(allowAgentSwitch) {
+        if (!allowAgentSwitch) pickingAgent = false
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.desk,
+        tonalElevation = 0.dp,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        dragHandle = { BottomSheetDefaults.DragHandle(color = c.lineControl) },
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = maxSheetHeight)
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             if (pickingAgent) {
@@ -588,6 +634,7 @@ fun ModelPickerSheet(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .background(if (active) c.primaryFill else c.card)
+                            .border(0.5.dp, if (active) c.ink else c.lineSubtle, RoundedCornerShape(14.dp))
                             .clickable {
                                 onSelectAgent(item)
                                 pickingAgent = false
@@ -615,6 +662,22 @@ fun ModelPickerSheet(
                             Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(15.dp))
                             Text("换智能体…", fontSize = 12.5.sp, modifier = Modifier.padding(start = 4.dp))
                         }
+                    }
+                }
+
+                if (!switchNote.isNullOrBlank()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.subtle)
+                            .border(0.5.dp, c.lineSubtle, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                    ) {
+                        SquareSpinner(size = 12.dp)
+                        Text(switchNote, fontSize = 12.sp, color = c.ink2)
                     }
                 }
 
@@ -661,31 +724,29 @@ fun ModelPickerSheet(
                 }
 
                 val activeModel = agent?.model(currentModelId)
-                val effortChoices: List<Pair<String, String>> = activeModel?.effortOptions?.map { it.id to it.label }
-                    ?: (activeModel?.efforts ?: agent?.efforts).orEmpty().map { it to (effortDisplay(it) ?: it) }
-                if (effortChoices.isNotEmpty()) {
-                    Text("思考强度", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.ink3)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        effortChoices.forEach { (id, label) ->
-                            val selected = (currentEffort ?: activeModel?.defaultEffort ?: agent?.defaultEffort) == id
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) c.inkFill else c.card)
-                                    .border(0.5.dp, if (selected) Color.Transparent else c.line, RoundedCornerShape(10.dp))
-                                    .clickable { onSelectEffort(id) },
-                            ) {
-                                Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (selected) c.onInkFill else c.ink)
-                            }
-                        }
-                    }
+                val effortOptions = remember(activeModel, agent) {
+                    resolveEffortOptions(agent, currentModelId)
                 }
-
-                if (!switchNote.isNullOrBlank()) {
-                    Text(switchNote, fontSize = 12.sp, color = c.ink3)
+                if (effortOptions.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(c.card)
+                            .border(0.5.dp, c.lineSubtle, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        EffortSlider(
+                            options = effortOptions,
+                            selectedEffort = currentEffort,
+                            defaultEffort = activeModel?.defaultEffort ?: agent?.defaultEffort,
+                            allowAuto = false,
+                            compact = false,
+                            enabled = true,
+                            label = "思考强度",
+                            onSelect = { next -> if (next != null) onSelectEffort(next) },
+                        )
+                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -693,7 +754,7 @@ fun ModelPickerSheet(
                     TextButton(onClick = onDismiss) { Text("完成", fontWeight = FontWeight.SemiBold, color = c.link) }
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
         }
     }
 }

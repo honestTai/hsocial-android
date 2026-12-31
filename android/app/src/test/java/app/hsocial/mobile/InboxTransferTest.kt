@@ -91,15 +91,20 @@ class InboxTransferTest {
         }
     }
 
-    @Test fun expiryOversizeAndSymlinkNeverReuseBytes() = runTest {
+    @Test fun expiryAndOversizeNeverReuseBytes() {
         val part = seed("a")
         Files.setLastModifiedTime(part, FileTime.fromMillis(System.currentTimeMillis() - 1801000))
         assertEquals(0, TransferReceiptStore(tmp.root).partialBytes("hub", file))
         assertFalse(Files.exists(part))
         seed("abc")
         assertEquals(0, store.partialBytes("hub", file))
+    }
+
+    @Test fun symlinkNeverReusesBytes() = runTest {
+        val part = store.partialPath("hub", file)
+        Files.createDirectories(part.parent)
         val outside = tmp.newFile("outside").apply { writeText("x") }
-        Files.createSymbolicLink(part, outside.toPath())
+        createTestSymlink(part, outside.toPath())
         val client = TransferClient("hub", tmp.root) { _, args ->
             assertEquals(0, args["offset"]?.int)
             JSONValue.Object(mapOf("offset" to JSONValue.Number(2), "data" to "YWI=".json))

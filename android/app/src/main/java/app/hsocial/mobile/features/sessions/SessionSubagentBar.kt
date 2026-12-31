@@ -56,10 +56,10 @@ import app.hsocial.mobile.core.SessionTone
 import app.hsocial.mobile.designsystem.AgentMark
 import app.hsocial.mobile.designsystem.FilterTabs
 import app.hsocial.mobile.designsystem.Format
+import app.hsocial.mobile.designsystem.SquareSpinner
 import app.hsocial.mobile.designsystem.StatusChip
 import app.hsocial.mobile.designsystem.StatusChipTone
 import app.hsocial.mobile.designsystem.Theme
-import app.hsocial.mobile.designsystem.TypingDots
 import java.util.Locale
 
 private enum class SubagentFilter(val label: String) {
@@ -84,13 +84,15 @@ fun SessionSubagentBar(
     onJumpToRemoteOrigin: (() -> Unit)? = null,
     remoteLinkedSessions: List<RemoteLinkedSession> = emptyList(),
     onOpenRemoteSession: ((String, String?, String) -> Unit)? = null,
+    workflowNodeCount: Int = 0,
+    onOpenWorkflow: (() -> Unit)? = null,
     canReportToParent: Boolean,
     reporting: Boolean,
     onOpenSession: (String) -> Unit,
     onReportToParent: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (parentSession == null && remoteOrigin == null && childSessions.isEmpty() && remoteLinkedSessions.isEmpty()) return
+    if (parentSession == null && remoteOrigin == null && childSessions.isEmpty() && remoteLinkedSessions.isEmpty() && workflowNodeCount <= 0) return
     val c = Theme.colors
     var showAllSheet by remember { mutableStateOf(false) }
     var showSiblingsMenu by remember { mutableStateOf(false) }
@@ -280,12 +282,18 @@ fun SessionSubagentBar(
                             .background(c.attentionTint)
                             .padding(horizontal = 7.dp, vertical = 3.dp),
                     ) {
-                        TypingDots(dotSize = 2.8.dp)
+                        SquareSpinner(size = 12.dp)
                         Text("$runningCount 运行中", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = c.attentionText)
                     }
                     else -> StatusChip("全部完成", tone = StatusChipTone.Good)
                 }
                 Spacer(Modifier.weight(1f))
+                if (onOpenWorkflow != null) {
+                    WorkflowTopologyCompactButton(
+                        count = workflowNodeCount.takeIf { it > childSessions.size },
+                        onClick = onOpenWorkflow,
+                    )
+                }
                 Text("全部", fontSize = 12.sp, color = c.ink3)
                 Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = c.faint, modifier = Modifier.size(15.dp))
             }
@@ -339,6 +347,25 @@ fun SessionSubagentBar(
             }
         }
 
+        if (childSessions.isEmpty() && workflowNodeCount > 0 && onOpenWorkflow != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.card)
+                    .border(0.5.dp, c.lineSubtle, RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenWorkflow)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+            ) {
+                Icon(Icons.Rounded.AccountTree, contentDescription = null, tint = c.ink3, modifier = Modifier.size(14.dp))
+                Text("协作节点 · $workflowNodeCount 个", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = c.ink)
+                Spacer(Modifier.weight(1f))
+                WorkflowTopologyCompactButton(count = null, onClick = onOpenWorkflow)
+            }
+        }
+
         if (remoteLinkedSessions.isNotEmpty() && onOpenRemoteSession != null) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -360,7 +387,7 @@ fun SessionSubagentBar(
                     ) {
                         when {
                             rs.waiting -> Box(Modifier.size(6.dp).clip(CircleShape).background(c.attentionDot))
-                            rs.running -> Box(Modifier.size(6.dp).clip(CircleShape).background(c.link))
+                            rs.running -> SquareSpinner(size = 12.dp, remote = true)
                             rs.failed -> Icon(Icons.Rounded.Error, contentDescription = null, tint = c.danger, modifier = Modifier.size(12.dp))
                             else -> Icon(platformDeviceIcon(rs.platform, rs.headless), contentDescription = null, tint = c.ink3, modifier = Modifier.size(12.dp))
                         }
@@ -396,11 +423,38 @@ fun SessionSubagentBar(
 }
 
 @Composable
+private fun WorkflowTopologyCompactButton(
+    count: Int?,
+    onClick: () -> Unit,
+) {
+    val c = Theme.colors
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .height(25.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(c.subtle)
+            .border(0.5.dp, c.lineControl, RoundedCornerShape(7.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+    ) {
+        Icon(Icons.Rounded.AccountTree, contentDescription = null, tint = c.link, modifier = Modifier.size(12.dp))
+        Text(
+            text = if (count != null) "拓扑 · $count" else "拓扑",
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = c.link,
+        )
+    }
+}
+
+@Composable
 private fun SubagentStatusGlyph(session: SessionDigest) {
     val c = Theme.colors
     when {
         session.needsYou -> Box(Modifier.size(7.dp).clip(CircleShape).background(c.attentionDot))
-        session.running -> TypingDots(dotSize = 2.6.dp)
+        session.running -> SquareSpinner(size = 12.dp)
         session.tone == SessionTone.failed -> Icon(Icons.Rounded.Error, contentDescription = null, tint = c.danger, modifier = Modifier.size(13.dp))
         else -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = c.ok, modifier = Modifier.size(13.dp))
     }
@@ -436,6 +490,7 @@ private fun SubagentListSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.desk,
+        tonalElevation = 0.dp,
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(10.dp),

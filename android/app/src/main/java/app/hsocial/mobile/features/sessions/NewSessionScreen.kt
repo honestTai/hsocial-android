@@ -33,10 +33,11 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Slideshow
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -52,6 +53,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,14 +63,18 @@ import app.hsocial.mobile.app.AppModel
 import app.hsocial.mobile.core.JSONValue
 import app.hsocial.mobile.core.PermissionMode
 import app.hsocial.mobile.core.PromptAttempt
+import app.hsocial.mobile.core.WikiQuickTrigger
 import app.hsocial.mobile.core.json
 import app.hsocial.mobile.designsystem.AgentMark
 import app.hsocial.mobile.designsystem.GlassCircleButton
 import app.hsocial.mobile.designsystem.IconTile
 import app.hsocial.mobile.designsystem.QuietButton
+import app.hsocial.mobile.designsystem.SquareSpinner
 import app.hsocial.mobile.designsystem.Theme
 import app.hsocial.mobile.features.files.DeviceInboxSheet
 import app.hsocial.mobile.features.files.FileDraftController
+import app.hsocial.mobile.features.wiki.WikiQuickPickerSheet
+import app.hsocial.mobile.features.wiki.applyWikiReferenceToDraft
 import kotlinx.coroutines.launch
 
 /**
@@ -86,6 +93,8 @@ fun NewSessionScreen(
 ) {
     val c = Theme.colors
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("hsocial", Context.MODE_PRIVATE) }
     val uiTick by model.uiTick.collectAsState()
@@ -114,6 +123,11 @@ fun NewSessionScreen(
     var showBranchPicker by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showInboxPicker by remember { mutableStateOf(false) }
+    var showWikiPicker by remember { mutableStateOf(false) }
+    var wikiInitialQuery by remember { mutableStateOf("") }
+    var dismissedWikiTrigger by remember { mutableStateOf<String?>(null) }
+    var useWorktree by remember(hostId) { mutableStateOf(false) }
+    var worktreeBranch by remember(hostId) { mutableStateOf("") }
 
     val attempt = remember { PromptAttempt() }
     val fileDraft = remember(hostId) { FileDraftController(model, scope, context) }
@@ -128,6 +142,24 @@ fun NewSessionScreen(
 
     val project = projects.firstOrNull { it.id == projectId }
     val folderName = project?.name ?: initialProjectName.takeIf { projectId != null }
+    val canUseWorktree = project?.isGit == true && target?.hasFullAccess == true
+
+    LaunchedEffect(canUseWorktree) {
+        if (!canUseWorktree) {
+            useWorktree = false
+            worktreeBranch = ""
+        }
+    }
+
+    LaunchedEffect(prompt, target?.usable) {
+        val detected = WikiQuickTrigger.detect(prompt)
+        if (detected == null) {
+            dismissedWikiTrigger = null
+        } else if (target?.usable == true && !showWikiPicker && dismissedWikiTrigger != prompt) {
+            wikiInitialQuery = detected
+            showWikiPicker = true
+        }
+    }
 
     LaunchedEffect(hostId, target?.usable, revision) {
         val t = target ?: return@LaunchedEffect
@@ -183,20 +215,48 @@ fun NewSessionScreen(
         sendError = null
         scope.launch {
             try {
-                val base = buildMap<String, JSONValue> {
-                    put("expectedHostId", t.hostId.json)
-                    put("agentId", agent.id.json)
-                    if (selectedModelId.isNotEmpty()) put("modelId", selectedModelId.json)
-                    selectedEffort?.takeIf(String::isNotBlank)?.let { put("effort", it.json) }
-                    projectId?.takeIf(String::isNotBlank)?.let { put("projectId", it.json) }
-                    put("permissionMode", effectivePermission.rawValue.json)
-                    put("text", trimmed.ifEmpty { "请查看附件" }.json)
-                    if (fileDraft.attachmentIds.isNotEmpty()) {
-                        put("attachmentIds", JSONValue.Array(fileDraft.attachmentIds.map { it.json }))
+                val sid = if (useWorktree && canUseWorktree) {
+                    val created = model.createSession(
+                        hostId = t.hostId,
+                        viaHostId = t.viaHostId,
+                        title = trimmed.take(48).ifEmpty { "新对话" },
+                        agentId = agent.id,
+                        modelId = selectedModelId,
+                        projectId = projectId,
+                        effort = selectedEffort,
+                        permissionMode = effectivePermission,
+                        useWorktree = true,
+                        worktreeBranch = worktreeBranch.trim().ifEmpty { null },
+                    )
+                    val followUpBase = buildMap<String, JSONValue> {
+                        put("expectedHostId", t.hostId.json)
+                        put("sessionId", created.id.json)
+                        put("text", trimmed.ifEmpty { "请查看附件" }.json)
+                        if (fileDraft.attachmentIds.isNotEmpty()) {
+                            put("attachmentIds", JSONValue.Array(fileDraft.attachmentIds.map { it.json }))
+                        }
                     }
+                    runCatching { model.sendPrompt(t.hostId, t.viaHostId, attempt.prepare(followUpBase)) }
+                        .onFailure { e ->
+                            model.showToast("exclamationmark.triangle.fill", e.message ?: "首条消息发送失败，已进入新会话", true)
+                        }
+                    created.id
+                } else {
+                    val base = buildMap<String, JSONValue> {
+                        put("expectedHostId", t.hostId.json)
+                        put("agentId", agent.id.json)
+                        if (selectedModelId.isNotEmpty()) put("modelId", selectedModelId.json)
+                        selectedEffort?.takeIf(String::isNotBlank)?.let { put("effort", it.json) }
+                        projectId?.takeIf(String::isNotBlank)?.let { put("projectId", it.json) }
+                        put("permissionMode", effectivePermission.rawValue.json)
+                        put("text", trimmed.ifEmpty { "请查看附件" }.json)
+                        if (fileDraft.attachmentIds.isNotEmpty()) {
+                            put("attachmentIds", JSONValue.Array(fileDraft.attachmentIds.map { it.json }))
+                        }
+                    }
+                    val payload = attempt.prepare(base)
+                    model.sendPrompt(t.hostId, t.viaHostId, payload)
                 }
-                val payload = attempt.prepare(base)
-                val sid = model.sendPrompt(t.hostId, t.viaHostId, payload)
                 prefs.edit()
                     .putString("task.$hostId.agent", agent.id)
                     .putString("task.$hostId.model", selectedModelId)
@@ -319,6 +379,44 @@ fun NewSessionScreen(
                 }
             }
 
+            // 隔离 Worktree 分支开关（仅 Git 项目 + FULL 权限）
+            if (canUseWorktree) {
+                item {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(c.card)
+                            .border(0.5.dp, c.line, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.AccountTree, contentDescription = null, tint = c.ink2, modifier = Modifier.size(18.dp))
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("隔离 Worktree 分支", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = c.ink)
+                                Text("在独立工作树目录开发，不干扰主分支工作区", fontSize = 12.sp, color = c.ink3)
+                            }
+                            Switch(checked = useWorktree, onCheckedChange = { useWorktree = it })
+                        }
+                        if (useWorktree) {
+                            OutlinedTextField(
+                                value = worktreeBranch,
+                                onValueChange = { worktreeBranch = it },
+                                label = { Text("分支名（可选）") },
+                                placeholder = { Text("留空自动生成新分支") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+
             if (issue != null || sendError != null) {
                 item {
                     Column(
@@ -339,7 +437,7 @@ fun NewSessionScreen(
             } else if (loading && installed.isEmpty()) {
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, color = c.ink, modifier = Modifier.size(16.dp))
+                        SquareSpinner(size = 16.dp)
                         Text("正在读取设备上的智能体…", fontSize = 13.5.sp, color = c.ink3)
                     }
                 }
@@ -459,8 +557,16 @@ fun NewSessionScreen(
             onPickFile = { filePicker.launch(arrayOf("*/*")) },
             onPickPhoto = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
             onOpenInbox = { showInboxPicker = true },
+            onPickWiki = {
+                wikiInitialQuery = ""
+                showWikiPicker = true
+            },
             onChangePermission = { permissionMode = it },
-            onTapModel = { showModelPicker = true },
+            onTapModel = {
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+                showModelPicker = true
+            },
             onSend = ::send,
         )
     }
@@ -503,6 +609,24 @@ fun NewSessionScreen(
             target = target,
             choose = { fileDraft.addExisting(it) },
             onDismiss = { showInboxPicker = false },
+        )
+    }
+
+    if (showWikiPicker && target != null) {
+        WikiQuickPickerSheet(
+            model = model,
+            hostId = target.hostId,
+            viaHostId = target.viaHostId,
+            initialQuery = wikiInitialQuery,
+            onInsertReference = { formatted ->
+                prompt = applyWikiReferenceToDraft(prompt, formatted)
+                showWikiPicker = false
+                dismissedWikiTrigger = null
+            },
+            onDismiss = {
+                showWikiPicker = false
+                dismissedWikiTrigger = prompt
+            },
         )
     }
 }

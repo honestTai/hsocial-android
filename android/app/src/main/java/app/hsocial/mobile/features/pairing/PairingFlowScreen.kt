@@ -27,7 +27,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material3.CircularProgressIndicator
+import app.hsocial.mobile.designsystem.SquareSpinner
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -284,7 +284,7 @@ fun PairingFlowScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxWidth().padding(top = 48.dp),
                     ) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, color = c.ink)
+                        SquareSpinner(size = 24.dp)
                         Text("正在连接 ${activeLink!!.hostName}…", fontSize = 15.sp, color = c.ink2)
                     }
                 }
@@ -387,7 +387,7 @@ fun PairingFlowScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, color = c.ink, modifier = Modifier.size(16.dp))
+                            SquareSpinner(size = 16.dp)
                             Text(
                                 text = if (confirmingCode != null) "等待 ${link.hostName} 确认…" else "正在进行 Noise 端到端握手…",
                                 fontSize = 13.5.sp,

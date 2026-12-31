@@ -91,6 +91,7 @@ fun RequestSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.desk,
+        tonalElevation = 0.dp,
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(14.dp),

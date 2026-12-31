@@ -257,15 +257,22 @@ class NoiseAndInteropTest {
         assertEquals(initial.deviceId, load().deviceId)
         val file = dir.resolve("device.static.v2").toPath()
         assertEquals(32L, Files.size(file))
-        assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
+        if ("posix" in file.fileSystem.supportedFileAttributeViews())
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
         Files.write(file, byteArrayOf(1))
         assertNotNull(load().keychainError)
         assertEquals(1L, Files.size(file))
-        val moved = Files.move(file, file.resolveSibling("saved"))
-        Files.createSymbolicLink(file, moved)
+    }
+
+    @Test fun symlinkCannotReplaceDeviceIdentity() {
+        val dir = temp.newFolder()
+        fun load() = DeviceIdentity.loadOrCreate(SecureKeyStore(dir))
+        val file = dir.resolve("device.static.v2").toPath()
+        val moved = Files.write(file.resolveSibling("saved"), ByteArray(32) { 1 })
+        createTestSymlink(file, moved)
         assertNotNull(load().keychainError)
         assertTrue(Files.isSymbolicLink(file))
-        assertEquals(1L, Files.size(moved))
+        assertArrayEquals(ByteArray(32) { 1 }, Files.readAllBytes(moved))
     }
 }
 

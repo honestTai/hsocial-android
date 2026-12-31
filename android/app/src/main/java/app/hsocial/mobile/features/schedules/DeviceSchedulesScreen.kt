@@ -31,7 +31,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import app.hsocial.mobile.designsystem.SquareSpinner
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -199,7 +199,7 @@ fun DeviceSchedulesScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    CircularProgressIndicator(strokeWidth = 2.dp, color = c.ink)
+                    SquareSpinner(size = 24.dp)
                     Text("正在读取 ${target.name} 的定时任务…", fontSize = 13.5.sp, color = c.ink3)
                 }
                 error != null && snap == null -> Column(
@@ -483,7 +483,7 @@ private fun ScheduleJobDetailSheet(
         loadingRuns = false
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk, tonalElevation = 0.dp) {
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -523,7 +523,7 @@ private fun ScheduleJobDetailSheet(
             }
             item { Text("最近运行记录 (${runs.size})", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.ink3) }
             if (loadingRuns) {
-                item { Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(strokeWidth = 2.dp, color = c.ink) } }
+                item { Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) { SquareSpinner(size = 22.dp) } }
             } else if (runs.isEmpty()) {
                 item { Text("暂无运行记录", fontSize = 13.5.sp, color = c.ink3) }
             } else {
@@ -613,7 +613,7 @@ fun ScheduleEditorSheet(
         preview = runCatching { model.previewSchedule(target.hostId, target.viaHostId, draft.toTriggerJSON(), 3) }.getOrNull()
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.desk, tonalElevation = 0.dp) {
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

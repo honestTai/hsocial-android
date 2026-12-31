@@ -5,6 +5,9 @@ import app.hsocial.mobile.app.AppModel
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 
 class ManageClient(val model: AppModel, val hostId: String) {
     companion object {
@@ -81,6 +84,8 @@ class ManageClient(val model: AppModel, val hostId: String) {
             "workspaceApps.call" -> 95.0
             "plugins.refresh", "mcp.check", "mcp.refresh", "mcp.runtime", "auth.status", "browser.launchSubAccount",
             "usage.summary", "usage.sessions", "doctor.run" -> 65.0
+            "mcp.oauthBegin", "mcp.oauthFinish", "mcp.oauthCancel", "mcp.oauthSignOut",
+            "mcp.setShare", "mcp.syncExport", "mcp.syncImport" -> 65.0
             "providers.connect", "google.finish" -> 45.0
             else -> 0.0
         }
@@ -160,6 +165,115 @@ class ManageClient(val model: AppModel, val hostId: String) {
                 if (result["ok"]?.bool == false) throw RemoteError("failed", "电脑端未完成插件操作")
         }
     }
+
+    private fun mcpEdit(instanceId: String, expectedRevision: Int? = null) = buildMap {
+        put("instanceId", instanceId.json)
+        put("clientRequestId", newClientRequestId().json)
+        expectedRevision?.let { put("expectedRevision", JSONValue.Number(it)) }
+    }
+
+    suspend fun beginMcpOAuth(
+        instanceId: String, expectedRevision: Int, redirectUri: String,
+        clientId: String? = null, clientSecret: String? = null,
+        clearCustomClient: Boolean? = null, force: Boolean? = null,
+    ): McpV2OAuthStartResult = call("mcp.oauthBegin", mcpEdit(instanceId, expectedRevision) + buildMap {
+        put("redirectUri", redirectUri.json)
+        clientId?.let { put("clientId", it.json) }
+        clientSecret?.let { put("clientSecret", it.json) }
+        clearCustomClient?.let { put("clearCustomClient", JSONValue.Bool(it)) }
+        force?.let { put("force", JSONValue.Bool(it)) }
+    })
+
+    suspend fun finishMcpOAuth(
+        instanceId: String, expectedRevision: Int, flowId: String, state: String, code: String? = null,
+    ): McpV2OAuthStatus? = call<JSONValue>("mcp.oauthFinish", mcpEdit(instanceId, expectedRevision) +
+        mapOf("flowId" to flowId.json, "state" to state.json, "code" to code.json))["oauth"]?.decode<McpV2OAuthStatus?>()
+
+    suspend fun cancelMcpOAuth(instanceId: String, flowId: String) =
+        send("mcp.oauthCancel", mcpEdit(instanceId) + ("flowId" to flowId.json))
+
+    suspend fun signOutMcpOAuth(instanceId: String, expectedRevision: Int) =
+        send("mcp.oauthSignOut", mcpEdit(instanceId, expectedRevision))
+
+    suspend fun setMcpShare(
+        instanceId: String, expectedRevision: Int, shareWithOtherAgents: Boolean, shareWithAllAgents: Boolean = false,
+    ) = send("mcp.setShare", mcpEdit(instanceId, expectedRevision) + mapOf(
+        "shareWithOtherAgents" to JSONValue.Bool(shareWithOtherAgents),
+        "shareWithAllAgents" to JSONValue.Bool(shareWithAllAgents),
+    ))
+
+    suspend fun syncMcp(
+        instanceId: String, includePolicy: Boolean = true, includeDisabledTools: Boolean = true,
+        targetHostIds: List<String>,
+    ): List<McpV2SyncPeerResult> = coroutineScope {
+        require(targetHostIds.isNotEmpty() && targetHostIds.all { it.isNotBlank() && it != hostId })
+        val payload = try {
+            val source = call<JSONValue>("mcp.syncExport", mapOf(
+                "instanceId" to instanceId.json, "includePolicy" to JSONValue.Bool(includePolicy),
+                "includeDisabledTools" to JSONValue.Bool(includeDisabledTools),
+            ))
+            projectMcpSync(source, includePolicy, includeDisabledTools)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) { null }
+        targetHostIds.distinct().map { id ->
+            async {
+                val peer = ManageClient(model, id)
+                val route = peer.target
+                val name = route?.name ?: id
+                fun failed(reason: String, status: String = "error") =
+                    McpV2SyncPeerResult(id, name, false, status, error = reason)
+                when {
+                    payload == null -> failed("来源配置无法读取或无法安全同步", "unsupported")
+                    route == null || !route.usable || !route.online -> failed("目标设备离线")
+                    !route.hasFullAccess -> failed("目标设备未授予完全访问权限")
+                    else -> try {
+                        val result = peer.call<JSONValue>("mcp.syncImport", mapOf(
+                            "payload" to payload, "clientRequestId" to newClientRequestId().json,
+                        ))
+                        decodeMcpSyncResult(id, name, result)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) { failed("同步失败，请检查目标设备、权限与目录版本") }
+                }
+            }
+        }.awaitAll()
+    }
+
+    suspend fun setGoogleServices(serviceIds: List<String>): ManagedGoogleEnvelope =
+        call("google.setServices", mapOf("serviceIds" to JSONValue.from(serviceIds)))
+
+    suspend fun beginGoogleOAuth(redirectUri: String, serviceIds: List<String>? = null): String =
+        call<JSONValue>("google.begin", buildMap {
+            put("redirectUri", redirectUri.json)
+            serviceIds?.let { put("serviceIds", JSONValue.from(it)) }
+        })["url"]?.string?.takeIf { it.startsWith("https://accounts.google.com/") }
+            ?: throw RemoteError("invalid_result", "Google 授权地址无效")
+
+    suspend fun finishGoogleOAuth(state: String, code: String?): ManagedGoogleEnvelope =
+        call("google.finish", mapOf("state" to state.json, "code" to code.json))
+
+    private fun providerParams(agentId: String, provider: Map<String, JSONValue>, apply: Boolean) =
+        mapOf("agentId" to agentId.json, "provider" to JSONValue.Object(provider.filterKeys {
+            it in setOf("id", "source", "name", "note", "web", "icon", "base", "key", "keyField", "protocol",
+                "models", "modelList", "confirmKeyReuse", "confirmKeyReuseOrigin", "cloneFrom") || (apply && it == "env")
+        }))
+
+    suspend fun saveProvider(agentId: String, provider: Map<String, JSONValue>): ManagedProviders =
+        call("providers.save", providerParams(agentId, provider, false))
+
+    suspend fun applyProvider(agentId: String, provider: Map<String, JSONValue>): ManagedProviders =
+        call("providers.apply", providerParams(agentId, provider, true))
+
+    suspend fun syncProviderToAgents(
+        agentId: String, id: String, targetAgentIds: List<String>, activate: Boolean = false,
+    ): ManagedProviders = call("providers.syncAgents", mapOf(
+        "agentId" to agentId.json, "id" to id.json, "targetAgentIds" to JSONValue.from(targetAgentIds),
+        "activate" to JSONValue.Bool(activate),
+    ))
+
+    suspend fun moveProvider(agentId: String, id: String, delta: Int): ManagedProviders =
+        call("providers.move", mapOf("agentId" to agentId.json, "id" to id.json, "delta" to JSONValue.Number(delta)))
 
     suspend fun run(key: String, done: String? = null, work: suspend () -> Unit): Boolean {
         if (busy != null) return false

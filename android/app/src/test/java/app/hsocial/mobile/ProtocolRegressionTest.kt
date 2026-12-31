@@ -32,15 +32,20 @@ class ProtocolRegressionTest {
         assertEquals(0, conn.generation)
     }
 
-    @Test fun futureHostListAndSymlinkedDirectoryCannotBeOverwritten() {
+    @Test fun symlinkedDirectoryCannotBeOverwritten() {
         val dir = temp.newFolder()
         val store = KnownHostStore(dir)
         val foreign = temp.newFolder()
         val link = dir.resolve("hsocial").toPath()
-        Files.createSymbolicLink(link, foreign.toPath())
+        createTestSymlink(link, foreign.toPath())
         assertFails { store.save(emptyList()) }
         assertTrue(foreign.listFiles()!!.isEmpty())
-        Files.delete(link)
+    }
+
+    @Test fun futureHostListCannotBeOverwritten() {
+        val dir = temp.newFolder()
+        val store = KnownHostStore(dir)
+        val link = dir.resolve("hsocial").toPath()
         Files.createDirectory(link)
         val path = link.resolve("known-hosts.json").toFile()
         for (raw in listOf("""{"version":2,"hosts":[]}""", "{", """{"version":1,"hosts":[{"hostId":"a","name":"x","hostStatic":"AA=="}]}""")) {
@@ -107,29 +112,6 @@ class ProtocolRegressionTest {
                 val closed = withTimeoutOrNull(1500) { conn.stateFlow.first { it.isTerminal } }
                 assertEquals("restricted", (closed as? ConnectionState.Closing)?.code)
             } finally { withContext(uiDispatcher) { conn.suspend() } }
-        }
-    }
-
-    private fun withBridge(serve: suspend TestBridge.Peer.() -> Unit, check: suspend (AppModel, HostRuntime) -> Unit) = runBlocking {
-        withTimeout(6000) {
-            TestBridge().use { server ->
-                val model = AppModel(listOf(server.host))
-                val rt = model.runtimes.single()
-                rt.connection.onConnected = null
-                val release = CompletableDeferred<Unit>()
-                val peer = async(Dispatchers.IO) { server.accept { welcome(); serve(); release.await() } }
-                try {
-                    withContext(uiDispatcher) {
-                        rt.connection.start()
-                        rt.stateFlow.first { it.isConnected }
-                        check(model, rt)
-                    }
-                } finally {
-                    release.complete(Unit)
-                    withContext(NonCancellable + uiDispatcher) { rt.dispose() }
-                }
-                peer.await()
-            }
         }
     }
 
@@ -258,15 +240,6 @@ class ProtocolRegressionTest {
             }
             peer.await()
         }
-    }
-
-    private fun TestBridge.Peer.reply(method: String, body: String = "{}"): JSONValue {
-        val req = request()
-        assertEquals(method, req["method"]?.string)
-        json("""{"type":"response","id":${req["id"]?.int},"result":$body}""")
-        val params = assertNotNull(req["params"])
-        assertEquals("hub", params["expectedHostId"]?.string)
-        return params
     }
 
     @Test fun discoveredImportNeverDefaultsToAllPlugins() = withBridge({
@@ -452,5 +425,49 @@ class ProtocolRegressionTest {
         assertEquals(0, conn.generation)
         conn.handleNetworkChanged(true, true)
         try { assertTrue(conn.generation > 0) } finally { conn.suspend() }
+    }
+}
+
+internal fun withBridge(serve: suspend TestBridge.Peer.() -> Unit, check: suspend (AppModel, HostRuntime) -> Unit) = runBlocking {
+    withTimeout(6000) {
+        TestBridge().use { server ->
+            val model = AppModel(listOf(server.host))
+            val rt = model.runtimes.single()
+            rt.connection.onConnected = null
+            val release = CompletableDeferred<Unit>()
+            val peer = async(Dispatchers.IO) { server.accept { welcome(); serve(); release.await() } }
+            try {
+                withContext(uiDispatcher) {
+                    rt.connection.start()
+                    rt.stateFlow.first { it.isConnected }
+                    check(model, rt)
+                }
+            } finally {
+                release.complete(Unit)
+                withContext(NonCancellable + uiDispatcher) { rt.dispose() }
+            }
+            peer.await()
+        }
+    }
+}
+
+internal fun TestBridge.Peer.reply(method: String, body: String = "{}"): JSONValue {
+    val req = request()
+    assertEquals(method, req["method"]?.string)
+    json("""{"type":"response","id":${req["id"]?.int},"result":$body}""")
+    val params = assertNotNull(req["params"])
+    assertEquals("hub", params["expectedHostId"]?.string)
+    return params
+}
+
+internal fun createTestSymlink(link: java.nio.file.Path, target: java.nio.file.Path) {
+    try {
+        Files.createSymbolicLink(link, target)
+    } catch (e: java.nio.file.FileSystemException) {
+        val reason = e.reason.orEmpty()
+        val missingPrivilege = System.getProperty("os.name").orEmpty().startsWith("Windows") &&
+            (reason.contains("客户端没有所需的特权") || reason.contains("required privilege is not held", true))
+        if (!missingPrivilege) throw e
+        org.junit.Assume.assumeTrue("Windows 缺少 SeCreateSymbolicLinkPrivilege", false)
     }
 }

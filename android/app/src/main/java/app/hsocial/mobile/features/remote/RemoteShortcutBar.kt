@@ -363,6 +363,7 @@ private fun RemoteShortcutCustomizeSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.desk,
+        tonalElevation = 0.dp,
     ) {
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(12.dp),

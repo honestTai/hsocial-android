@@ -602,6 +602,7 @@ private fun FeedbackIssueSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.desk,
+        tonalElevation = 0.dp,
     ) {
         LazyColumn(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
@@ -738,6 +739,7 @@ private fun SetupGuideSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.desk,
+        tonalElevation = 0.dp,
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -812,6 +814,7 @@ fun QuickSearchSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.desk,
+        tonalElevation = 0.dp,
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -890,7 +893,7 @@ fun QuickSearchSheet(
                                 .clickable { onOpenSession(target.hostId, target.viaHostId, s.id) }
                                 .padding(12.dp),
                         ) {
-                            AgentDisc(s.agentId, size = 28.dp, waiting = s.needsYou, running = s.running, cutoutColor = c.card)
+                            AgentDisc(s.agentId, size = 28.dp, waiting = s.needsYou, running = s.running, remote = target.isProxied, cutoutColor = c.card)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(s.title.ifBlank { "未命名对话" }, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text("${target.name} · ${Format.relative(s.updatedAt)}", fontSize = 12.sp, color = c.ink3)

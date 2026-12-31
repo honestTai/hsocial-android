@@ -8,7 +8,16 @@ import app.hsocial.mobile.core.ManagePage
 sealed interface AppRoute {
     data class Session(val hostId: String, val viaHostId: String?, val sessionId: String) : AppRoute
     data class Bot(val hostId: String, val viaHostId: String?, val botId: String) : AppRoute
-    data class File(val hostId: String, val viaHostId: String?, val target: String, val name: String) : AppRoute
+    data class File(
+        val hostId: String,
+        val viaHostId: String?,
+        val target: String,
+        val name: String,
+        val sessionId: String? = null,
+        val worktreePath: String? = null,
+        val projectId: String? = null,
+    ) : AppRoute
+    data object LiveTopology : AppRoute
     data class NewSession(
         val hostId: String,
         val projectId: String?,

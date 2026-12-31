@@ -42,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -74,6 +73,7 @@ import app.hsocial.mobile.features.remote.RemoteHubScreen
 import app.hsocial.mobile.features.remote.RemoteScreenScreen
 import app.hsocial.mobile.features.remote.RemoteTerminalScreen
 import app.hsocial.mobile.features.schedules.DeviceSchedulesScreen
+import app.hsocial.mobile.features.sessions.LiveTopologyMonitorScreen
 import app.hsocial.mobile.features.sessions.NewSessionScreen
 import app.hsocial.mobile.features.sessions.SessionDetailScreen
 import app.hsocial.mobile.features.settings.ConnectionsScreen
@@ -249,6 +249,16 @@ fun MainShellScreen(
                         viaHostId = topRoute.viaHostId,
                         target = topRoute.target,
                         displayName = topRoute.name,
+                        sessionId = topRoute.sessionId,
+                        worktreePath = topRoute.worktreePath,
+                        projectId = topRoute.projectId,
+                        onBack = ::pop,
+                    )
+                    AppRoute.LiveTopology -> LiveTopologyMonitorScreen(
+                        model = model,
+                        onOpenSession = { hostId, viaHostId, sid ->
+                            push(AppRoute.Session(hostId, viaHostId, sid))
+                        },
                         onBack = ::pop,
                     )
                     AppRoute.Inbox -> InboxScreen(
@@ -530,7 +540,6 @@ fun NeedsYouBar(
         modifier = modifier
             .widthIn(max = 560.dp)
             .fillMaxWidth()
-            .shadow(elevation = 8.dp, shape = RoundedCornerShape(30.dp), clip = false)
             .clip(RoundedCornerShape(30.dp))
             .background(c.raised, RoundedCornerShape(30.dp))
             .border(1.dp, c.attentionRing, RoundedCornerShape(30.dp))

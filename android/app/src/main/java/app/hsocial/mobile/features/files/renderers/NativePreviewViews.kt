@@ -40,7 +40,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.CircularProgressIndicator
+import app.hsocial.mobile.designsystem.SquareSpinner
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -406,7 +406,7 @@ fun NativePdfPreviewView(file: File, revisionKey: String) {
             Text(error!!, color = c.danger, fontSize = 14.sp)
         }
         doc == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(strokeWidth = 2.dp, color = c.ink)
+            SquareSpinner(size = 24.dp)
         }
         else -> {
             val activeDoc = doc!!
@@ -463,7 +463,7 @@ fun NativePdfPreviewView(file: File, revisionKey: String) {
                                     .background(Color.White)
                                     .border(0.5.dp, c.line, RoundedCornerShape(10.dp)),
                             ) {
-                                CircularProgressIndicator(strokeWidth = 1.8.dp, color = c.ink3, modifier = Modifier.size(22.dp))
+                                SquareSpinner(size = 22.dp)
                             }
                         }
                         Text("${idx + 1} / ${activeDoc.pageCount}", fontSize = 11.sp, color = c.ink3, modifier = Modifier.padding(top = 4.dp))

@@ -44,7 +44,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -170,9 +169,9 @@ fun WelcomeScreen(
                             .then(
                                 if (active) {
                                     Modifier
-                                        .shadow(2.dp, RoundedCornerShape(10.dp), ambientColor = Color.Black.copy(alpha = 0.06f))
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(c.raised)
+                                        .border(0.5.dp, c.line, RoundedCornerShape(10.dp))
                                 } else {
                                     Modifier.clip(RoundedCornerShape(10.dp))
                                 },
@@ -371,6 +370,7 @@ fun AppUpdateSheet(
         onDismissRequest = { if (!mandatory) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.desk,
+        tonalElevation = 0.dp,
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(16.dp),

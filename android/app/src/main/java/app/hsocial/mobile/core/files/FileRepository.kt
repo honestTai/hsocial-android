@@ -9,6 +9,9 @@ data class FileRequest(
     val viaHostId: String? = null,
     val target: String,
     val original: Boolean = false,
+    val sessionId: String? = null,
+    val worktreePath: String? = null,
+    val projectId: String? = null,
 )
 
 private val String?.bytes

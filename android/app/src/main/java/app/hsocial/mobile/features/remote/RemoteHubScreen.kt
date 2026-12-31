@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.ScreenShare
 import androidx.compose.material.icons.automirrored.rounded.StopScreenShare
 import androidx.compose.material.icons.rounded.AccountTree
@@ -59,7 +60,6 @@ import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -129,6 +129,7 @@ import app.hsocial.mobile.designsystem.IconTile
 import app.hsocial.mobile.designsystem.QuietButton
 import app.hsocial.mobile.designsystem.RowDivider
 import app.hsocial.mobile.designsystem.SolidPrimaryButton
+import app.hsocial.mobile.designsystem.SquareSpinner
 import app.hsocial.mobile.designsystem.StatusChip
 import app.hsocial.mobile.designsystem.StatusChipTone
 import app.hsocial.mobile.designsystem.Theme
@@ -1349,7 +1350,7 @@ private fun SchedulesPreviewSection(
                                 )
                             }
                             if (busyScheduleId == job.id) {
-                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                                SquareSpinner(size = 22.dp, remote = true)
                             } else {
                                 Switch(
                                     checked = job.enabled,
@@ -1461,6 +1462,7 @@ private fun managePageIcon(page: ManagePage): ImageVector = when (page) {
     ManagePage.providers -> Icons.Rounded.Tune
     ManagePage.agents -> Icons.Rounded.Memory
     ManagePage.memory -> Icons.Rounded.Psychology
+    ManagePage.wiki -> Icons.AutoMirrored.Rounded.MenuBook
     ManagePage.usage -> Icons.Rounded.BarChart
     ManagePage.tools -> Icons.Rounded.Build
     ManagePage.market -> Icons.Rounded.Apps
@@ -1477,6 +1479,7 @@ private fun managePageColor(page: ManagePage, isDark: Boolean): Color {
         ManagePage.providers -> if (isDark) Color(0xFF5B9AFF) else Color(0xFF0060E2)
         ManagePage.agents -> if (isDark) Color(0xFF35BDA3) else Color(0xFF0F8F78)
         ManagePage.memory -> c.violet
+        ManagePage.wiki -> if (isDark) Color(0xFF4FBF8B) else Color(0xFF0E8F64)
         ManagePage.usage -> if (isDark) Color(0xFFE0A63A) else Color(0xFFC27A00)
         ManagePage.tools -> c.violet
         ManagePage.market -> c.attentionDot
@@ -1603,6 +1606,7 @@ private fun GitProjectsSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.desk,
+        tonalElevation = 0.dp,
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1656,7 +1660,7 @@ private fun GitProjectsSheet(
                                 }
                                 Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = c.faint, modifier = Modifier.size(18.dp))
                             } else {
-                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                SquareSpinner(size = 16.dp, remote = true)
                             }
                         }
                     }
@@ -1670,6 +1674,7 @@ private fun GitProjectsSheet(
             target = target,
             projectId = branchState.projectId,
             shared = branchState.shareGit == true,
+            model = model,
             onLoadSummary = { model.reviewChanges<GitChangesSummary>(target, branchState.projectId) },
             onLoadPatch = { relPath, staged -> model.reviewChanges<GitDiffPayload>(target, branchState.projectId, relPath, staged) },
             onDismiss = { picked = null },

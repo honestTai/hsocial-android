@@ -2,6 +2,7 @@ package app.hsocial.mobile.app.services
 
 import app.hsocial.mobile.app.AppModel
 import app.hsocial.mobile.core.*
+import app.hsocial.mobile.core.sessions.*
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 
@@ -14,6 +15,23 @@ internal suspend fun <T> AppModel.withFeedback(work: suspend () -> T): T? =
         showToast("exclamationmark.triangle.fill", e.message ?: "请求失败", true)
         null
     }
+
+internal fun createSessionParams(
+    target: ControlTarget, title: String, agentId: String, modelId: String, projectId: String?, effort: String?,
+    permissionMode: PermissionMode?, mcpServerIds: List<String>?, useWorktree: Boolean?, worktreeBranch: String?,
+): Map<String, JSONValue> = buildMap {
+    if (useWorktree == true && !target.hasFullAccess) throw RemoteError("restricted", "创建工作树需要完全访问权限")
+    put("expectedHostId", target.hostId.json)
+    put("title", title.json)
+    put("agentId", agentId.json)
+    put("modelId", modelId.json)
+    putString("projectId", projectId)
+    putString("effort", effort)
+    put("permissionMode", target.mobilePermission(permissionMode).rawValue.json)
+    mcpServerIds?.let { put("mcpServerIds", JSONValue.from(it)) }
+    useWorktree?.let { put("useWorktree", JSONValue.Bool(it)) }
+    putString("worktreeBranch", worktreeBranch)
+}
 
 interface SessionService {
     val model: AppModel
@@ -34,6 +52,40 @@ interface SessionService {
                 compareBy<SessionDigest> { if (it.needsYou) 0 else if (it.running) 1 else 2 }
                     .thenByDescending { it.updatedAt }
             )
+
+    fun workflowGraph(
+        hostId: String, viaHostId: String?, session: SessionDetail, parentRunning: Boolean,
+    ): WorkflowGraphSnapshot {
+        val ctx = model.workflowContext(hostId, viaHostId)
+        val children = ctx.sessionsByHost[hostId].orEmpty().filter { it.parentSessionId == session.id }
+        return buildSessionWorkflowGraph(session, children, ctx, parentRunning)
+    }
+
+    suspend fun delegateSubAgents(
+        hostId: String, viaHostId: String?, parentSessionId: String, copies: Int = 1,
+        agentId: String? = null, modelId: String? = null, effort: String? = null, delegateRole: String? = null,
+        prompt: String, includeLastContext: Boolean = false,
+    ): DelegateSubAgentsResult {
+        fun ceiling(): PermissionMode {
+            val target = model.targetInfo(hostId, viaHostId)
+            if (target == null || target.viaHostId != viaHostId || !model.isTargetUsable(hostId, viaHostId))
+                throw RemoteError("offline", "目标设备离线或连接路径已变更")
+            val current = model.sessionDigest(hostId, viaHostId, parentSessionId)?.permissionMode
+            return current?.capped(target.ceiling) ?: target.ceiling
+        }
+        ceiling()
+        // A cached parent may predate a permission downgrade or project change on another client.
+        val parent = model.callTarget<SessionResponse>(
+            hostId, viaHostId, "acp.getSession", args(hostId, parentSessionId),
+        ).session
+        if (parent == null || parent.id != parentSessionId) throw RemoteError("not_found", "未找到父会话")
+        val result = dispatchSubAgents(hostId, parent, copies, agentId, modelId, effort, delegateRole, prompt,
+            includeLastContext, model.sessions(hostId, viaHostId).map { it.id }.toSet(), ::ceiling) { method, params ->
+            model.callTargetRaw(hostId, viaHostId, method, params)
+        }
+        attempt { refreshSessionsForTarget(hostId, viaHostId) }
+        return result
+    }
 
     private fun args(hostId: String, sid: String) =
         mapOf("expectedHostId" to hostId.json, "sessionId" to sid.json)
@@ -217,46 +269,41 @@ interface SessionService {
             model.callTargetRaw(target.hostId, target.viaHostId, method, params, 25.0)
         }
 
+    suspend fun createSession(
+        hostId: String, viaHostId: String? = null, title: String, agentId: String, modelId: String,
+        projectId: String? = null, effort: String? = null, permissionMode: PermissionMode? = null,
+        mcpServerIds: List<String>? = null, useWorktree: Boolean? = null, worktreeBranch: String? = null,
+    ): SessionDetail {
+        val rt = model.runtime(viaHostId ?: hostId)
+        val target = model.targetInfo(hostId, viaHostId)
+        if (rt == null || target == null || target.viaHostId != viaHostId || !model.isTargetUsable(hostId, viaHostId))
+            throw RemoteError("offline", "所选设备已离线，请重连后再试")
+        val peer = viaHostId?.let { hostId }
+        val ticket = rt.store.readBarrier(peer)
+        val params = createSessionParams(target, title, agentId, modelId, projectId, effort, permissionMode,
+            mcpServerIds, useWorktree, worktreeBranch)
+        val response = model.callTarget<SessionResponse>(hostId, viaHostId, "acp.createSession", params)
+        val detail = response.session?.takeIf { it.id.isNotBlank() }
+            ?: throw RemoteError("invalid_session", "设备没有返回新会话")
+        if (useWorktree == true && (detail.worktreePath.isNullOrBlank() || detail.worktreeRemoved == true))
+            throw RemoteError("invalid_session", "设备没有返回可用的隔离工作树，请检查新会话")
+        rt.applySessionResponse(response, peer, detail.id, ticket)
+        return detail
+    }
+
     suspend fun gitBranches(
-        target: ControlTarget,
-        projectId: String,
-        summaryOnly: Boolean = false,
-    ) =
-        model.callTarget<GitBranchesState>(
-            target.hostId,
-            target.viaHostId,
-            "projects.gitBranches",
-            mapOf(
-                "expectedHostId" to target.hostId.json,
-                "projectId" to projectId.json,
-                "summaryOnly" to JSONValue.Bool(summaryOnly),
-            ),
-            15.0,
-        )
+        target: ControlTarget, projectId: String, summaryOnly: Boolean = false, worktreePath: String? = null,
+    ): GitBranchesState = GitWorktreeClient(model, target.hostId, target.viaHostId)
+        .gitBranches(projectId, summaryOnly, worktreePath)
 
     suspend fun gitSwitch(
-        target: ControlTarget,
-        state: GitBranchesState,
-        kind: String,
-        name: String,
+        target: ControlTarget, state: GitBranchesState, kind: String, name: String,
+        worktreePath: String? = null, confirmed: Boolean = true,
     ): GitBranchesState {
         if (!target.canConfirmWrites || !target.usable)
             throw RemoteError("restricted", "设备离线或缺少写入权限")
-        return model.callTarget(
-            target.hostId,
-            target.viaHostId,
-            "projects.gitSwitch",
-            mapOf(
-                "expectedHostId" to target.hostId.json,
-                "projectId" to state.projectId.json,
-                "kind" to kind.json,
-                "name" to name.json,
-                "expectedBranch" to state.branch.json,
-                "expectedHead" to state.head.json,
-                "confirmed" to JSONValue.Bool(true),
-            ),
-            30.0,
-        )
+        return GitWorktreeClient(model, target.hostId, target.viaHostId)
+            .gitSwitch(state, kind, name, worktreePath, confirmed)
     }
 
     suspend fun sendPromptResult(

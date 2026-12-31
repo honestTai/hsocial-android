@@ -1,11 +1,5 @@
 package app.hsocial.mobile.designsystem
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,7 +13,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -46,14 +39,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -211,7 +200,7 @@ data class HsocialColors(
             primaryFill = Color(0xFFECECEE).copy(alpha = 0.12f),
             primaryLabel = Color(0xFFECECEE),
             controlTint = Color(0xFFECECEE).copy(alpha = 0.08f),
-            orange = Color(0xFFF2581B),
+            orange = Color(0xFFF96B32),
             attentionDot = Color(0xFFFA6E28),
             attentionText = Color(0xFFFB8A55),
             attentionTint = Color(0xFF2E211B),
@@ -324,9 +313,8 @@ fun Modifier.glassShape(
     borderWidth: Dp = 0.5.dp,
 ): Modifier {
     val c = Theme.colors
-    val bg = if (c.isDark) c.raised.copy(alpha = 0.92f) else c.card.copy(alpha = 0.94f)
+    val bg = if (c.isDark) c.raised.copy(alpha = 0.94f) else c.card.copy(alpha = 0.96f)
     return this
-        .shadow(elevation = if (c.isDark) 4.dp else 6.dp, shape = shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.08f), spotColor = Color.Black.copy(alpha = 0.10f))
         .clip(shape)
         .background(bg, shape)
         .border(borderWidth, border ?: c.lineControl, shape)
@@ -571,18 +559,27 @@ fun AgentDisc(
     waiting: Boolean = false,
     running: Boolean = false,
     failed: Boolean = false,
+    remote: Boolean = false,
     cutoutColor: Color = Theme.colors.app,
     modifier: Modifier = Modifier,
 ) {
     val c = Theme.colors
+    val cornerRadius = (size * 0.28f).coerceAtLeast(4.dp)
+    val strokeW = (size * 0.085f).coerceIn(1.6.dp, 2.4.dp)
     Box(modifier = modifier.size(size)) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(c.card, CircleShape)
-                .border(0.5.dp, c.line, CircleShape),
+        LogoOrbitLoader(
+            size = size,
+            loading = running && !waiting && !failed,
+            tint = hsocialOrbitColor(remote = remote),
+            cornerRadius = cornerRadius,
+            strokeWidth = strokeW,
+            backgroundColor = c.card,
+            borderColor = when {
+                failed -> c.dangerBorder
+                waiting -> c.attentionRing
+                else -> c.line
+            },
+            borderWidth = 1.dp,
         ) {
             AgentMark(agentId = agentId, size = size * 0.56f)
         }
@@ -613,59 +610,6 @@ fun AgentDisc(
                     modifier = Modifier.size(11.dp),
                 )
             }
-        }
-        if (running && !waiting) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .offset(x = 5.dp, y = 3.dp)
-                    .height(13.dp)
-                    .clip(CircleShape)
-                    .background(c.card, CircleShape)
-                    .border(0.5.dp, c.line, CircleShape)
-                    .padding(horizontal = 4.dp),
-            ) {
-                TypingDots(dotSize = 3.dp)
-            }
-        }
-    }
-}
-
-@Composable
-fun TypingDots(
-    dotSize: Dp = 3.4.dp,
-    color: Color = Theme.colors.orange,
-    modifier: Modifier = Modifier,
-) {
-    val transition = rememberInfiniteTransition(label = "typing_dots")
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(2.2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier,
-    ) {
-        repeat(3) { i ->
-            val phase by transition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(
-                        durationMillis = 550,
-                        delayMillis = i * 160,
-                        easing = FastOutSlowInEasing,
-                    ),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-                label = "dot_$i",
-            )
-            Box(
-                modifier = Modifier
-                    .size(dotSize)
-                    .scale(0.82f + 0.26f * phase)
-                    .alpha(0.28f + 0.72f * phase)
-                    .clip(CircleShape)
-                    .background(color),
-            )
         }
     }
 }
@@ -839,8 +783,9 @@ fun ToastBanner(
     Surface(
         shape = CircleShape,
         color = c.raised,
-        border = BorderStroke(0.5.dp, c.lineControl),
-        shadowElevation = 8.dp,
+        border = BorderStroke(1.dp, c.lineControl),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
         modifier = modifier,
     ) {
         Row(
