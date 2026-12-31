@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.LaptopMac
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Pin
@@ -32,19 +33,24 @@ import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -54,6 +60,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.hsocial.mobile.core.AppUpdateChecker
 import app.hsocial.mobile.core.AppUpdateInfo
 import app.hsocial.mobile.core.store.PairingLink
@@ -62,6 +71,9 @@ import app.hsocial.mobile.designsystem.SecondaryRingButton
 import app.hsocial.mobile.designsystem.SolidPrimaryButton
 import app.hsocial.mobile.designsystem.Theme
 import app.hsocial.mobile.designsystem.surfaceCard
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.util.Locale
 
 enum class PairingInputMode(val label: String) {
     Scan("扫码"),
@@ -350,8 +362,18 @@ fun AppUpdateBanner(
     }
 }
 
+private fun formatUpdateBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val mb = 1024.0 * 1024.0
+    return when {
+        bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / mb)
+        bytes >= 1024L -> "${bytes / 1024L} KB"
+        else -> "$bytes B"
+    }
+}
+
 /**
- * 更新详情弹层（1:1 复刻 iOS AppUpdateSheet）。
+ * 更新详情弹层（支持应用内 APK 远程下载、SHA-256 校验与系统安装器唤起）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -364,7 +386,22 @@ fun AppUpdateSheet(
     val c = Theme.colors
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val state by updater.state.collectAsState()
+    val downloadState = state.downloadState
     val mandatory = info.isMandatory(updater.currentBuild)
+    val inAppSupported = info.supportsInAppApkDownload
+
+    DisposableEffect(lifecycleOwner, updater, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                updater.refreshInstallPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     ModalBottomSheet(
         onDismissRequest = { if (!mandatory) onDismiss() },
@@ -373,7 +410,7 @@ fun AppUpdateSheet(
         tonalElevation = 0.dp,
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -386,53 +423,240 @@ fun AppUpdateSheet(
                 }
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .surfaceCard(radius = 18.dp, padding = 14.dp),
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(c.primaryFill),
-                ) {
-                    Icon(Icons.Rounded.ArrowCircleDown, contentDescription = null, tint = c.primaryLabel, modifier = Modifier.size(28.dp))
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("hsocial ${info.displayVersion}", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = c.ink)
-                    Text("当前版本 ${updater.currentDisplayVersion}", fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = c.ink3)
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("更新内容", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.ink3, modifier = Modifier.padding(start = 4.dp))
-                Text(
-                    text = info.notes?.trim()?.ifEmpty { null } ?: "包含问题修复与体验优化，推荐更新到最新版本。",
-                    fontSize = 14.5.sp,
-                    lineHeight = 21.sp,
-                    color = c.ink,
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .surfaceCard(radius = 16.dp, padding = 14.dp),
-                )
+                        .surfaceCard(radius = 18.dp, padding = 14.dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(c.primaryFill),
+                    ) {
+                        Icon(Icons.Rounded.ArrowCircleDown, contentDescription = null, tint = c.primaryLabel, modifier = Modifier.size(28.dp))
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("hsocial ${info.displayVersion}", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = c.ink)
+                        val metaParts = buildList {
+                            add("当前 ${updater.currentDisplayVersion}")
+                            info.size?.takeIf { it > 0L }?.let { add(formatUpdateBytes(it)) }
+                            if (info.normalizedSha256 != null) add("SHA-256")
+                        }
+                        Text(metaParts.joinToString(" · "), fontSize = 12.5.sp, fontFamily = FontFamily.Monospace, color = c.ink3)
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("更新内容", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.ink3, modifier = Modifier.padding(start = 4.dp))
+                    Text(
+                        text = info.notes?.trim()?.ifEmpty { null } ?: "包含问题修复与体验优化，推荐更新到最新版本。",
+                        fontSize = 14.5.sp,
+                        lineHeight = 21.sp,
+                        color = c.ink,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .surfaceCard(radius = 16.dp, padding = 14.dp),
+                    )
+                }
+
+                when (downloadState) {
+                    is AppUpdateChecker.DownloadState.Downloading -> {
+                        val total = downloadState.totalBytes
+                        val loaded = downloadState.downloadedBytes
+                        val progress = if (total > 0L) (loaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .surfaceCard(radius = 14.dp, padding = 12.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Text("正在下载安装包…", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = c.ink)
+                                Spacer(Modifier.weight(1f))
+                                val progressLabel = if (progress != null) {
+                                    "${formatUpdateBytes(loaded)} / ${formatUpdateBytes(total)} · ${(progress * 100).toInt()}%"
+                                } else {
+                                    formatUpdateBytes(loaded)
+                                }
+                                Text(progressLabel, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = c.ink3)
+                            }
+                            if (progress != null) {
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    color = c.inkFill,
+                                    trackColor = c.subtle,
+                                    strokeCap = StrokeCap.Round,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(CircleShape),
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    color = c.inkFill,
+                                    trackColor = c.subtle,
+                                    strokeCap = StrokeCap.Round,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(CircleShape),
+                                )
+                            }
+                        }
+                    }
+
+                    AppUpdateChecker.DownloadState.Verifying -> {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .surfaceCard(radius = 14.dp, padding = 12.dp),
+                        ) {
+                            Text("正在校验安装包完整性（SHA-256）…", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = c.ink)
+                            LinearProgressIndicator(
+                                color = c.inkFill,
+                                trackColor = c.subtle,
+                                strokeCap = StrokeCap.Round,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(CircleShape),
+                            )
+                        }
+                    }
+
+                    is AppUpdateChecker.DownloadState.ReadyToInstall -> {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .surfaceCard(radius = 14.dp, padding = 12.dp),
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = if (downloadState.sha256Verified) c.successText else c.ink2,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Text(
+                                    text = if (downloadState.sha256Verified) "安装包下载完成，SHA-256 校验通过" else "安装包下载完成，准备安装",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (downloadState.sha256Verified) c.successText else c.ink,
+                                )
+                            }
+                            if (downloadState.needsUnknownSourcesPermission) {
+                                Text(
+                                    text = "请先在系统设置中开启「允许安装未知应用」，返回后点击下方立即安装。",
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 18.sp,
+                                    color = c.ink2,
+                                )
+                            }
+                        }
+                    }
+
+                    is AppUpdateChecker.DownloadState.Failed -> {
+                        Text(
+                            text = downloadState.message,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            color = c.dangerText,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(c.dangerTint)
+                                .border(0.6.dp, c.dangerBorder, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
+
+                    AppUpdateChecker.DownloadState.Idle -> Unit
+                }
             }
 
-            SolidPrimaryButton(
-                onClick = { updater.openDownload(context, info) },
-                height = 48.dp,
-                radius = 14.dp,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(info.actionTitle)
+            when (downloadState) {
+                is AppUpdateChecker.DownloadState.Downloading,
+                AppUpdateChecker.DownloadState.Verifying -> {
+                    QuietButton(
+                        onClick = { updater.cancelDownload() },
+                        height = 46.dp,
+                        radius = 14.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("取消下载")
+                    }
+                }
+
+                is AppUpdateChecker.DownloadState.ReadyToInstall -> {
+                    SolidPrimaryButton(
+                        onClick = { scope.launch(Dispatchers.IO) { updater.installReadyApk(context, info) } },
+                        height = 48.dp,
+                        radius = 14.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (downloadState.needsUnknownSourcesPermission) "前往开启安装权限" else "立即安装")
+                    }
+                }
+
+                AppUpdateChecker.DownloadState.Idle,
+                is AppUpdateChecker.DownloadState.Failed -> {
+                    SolidPrimaryButton(
+                        onClick = {
+                            if (inAppSupported) {
+                                scope.launch { updater.downloadAndInstall(context, info) }
+                            } else {
+                                updater.openDownload(context, info)
+                            }
+                        },
+                        height = 48.dp,
+                        radius = 14.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = if (inAppSupported) Icons.Rounded.ArrowCircleDown else Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (inAppSupported && downloadState is AppUpdateChecker.DownloadState.Failed) {
+                                "重新下载更新"
+                            } else {
+                                info.actionTitle
+                            },
+                        )
+                    }
+                }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                if (inAppSupported) {
+                    QuietButton(
+                        onClick = { updater.openDownload(context, info) },
+                        height = 40.dp,
+                        radius = 12.dp,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("浏览器下载")
+                    }
+                }
                 QuietButton(
                     onClick = {
                         clipboard.setText(AnnotatedString(info.resolvedDownloadURL))
@@ -444,11 +668,12 @@ fun AppUpdateSheet(
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("复制下载链接")
+                    Text(if (inAppSupported) "复制链接" else "复制下载链接")
                 }
                 if (!mandatory) {
                     QuietButton(
                         onClick = {
+                            updater.cancelDownload()
                             updater.skipCurrentUpdate()
                             onDismiss()
                         },

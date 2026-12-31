@@ -27,7 +27,7 @@
   <a href="#-与-hsocial-一体化的多端架构">🧩 一体化生态</a> ·
   <a href="#-核心功能">✨ 核心功能</a> ·
   <a href="#-安全与信任边界">🔒 安全边界</a> ·
-  <a href="#-编译与测试">🚀 编译与测试</a> ·
+  <a href="#-下载安装-apk-或从源码编译">🚀 下载与编译</a> ·
   <a href="#-代码结构">🗂️ 代码结构</a> ·
   <a href="#-开源协议">📄 协议</a>
 </p>
@@ -85,7 +85,15 @@ flowchart LR
 
 ---
 
-## 🚀 编译与测试
+## 🚀 下载安装 APK 或从源码编译
+
+### 官方签名 APK 直链下载（推荐 · 支持应用内远程更新）
+
+- **官方 CDN 直链（推荐）**：[下载最新签名 APK](https://dl.hsocial.app/releases/v0.8.2/hsocial_0.8.2_android.apk) *（Android v1.0.1 build 23 · 同步 hsocial v0.8.2 · 零 GMS 依赖 · 附带 SHA-256 校验）*
+- **GitHub Releases**：[honestTai/hsocial-android/releases/latest](https://github.com/honestTai/hsocial-android/releases/latest) *（附 `SHA256SUMS.txt`）*
+- **应用内远程更新（OTA）**：已安装的 APK 会自动检查 `https://hsocial.app/android/latest.json`，支持在应用内直接下载安装包、自动完成 SHA-256 完整性校验并一键唤起系统安装器完成升级。
+
+### 从源码编译与测试
 
 ### 环境要求
 

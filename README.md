@@ -27,7 +27,7 @@ Monitor Claude Code &amp; Codex runs on your Mac, Windows PC, or Linux server, a
   <a href="#-part-of-one-unified-hsocial-system">🧩 Ecosystem</a> ·
   <a href="#-core-capabilities">✨ Features</a> ·
   <a href="#-security--trust-boundaries">🔒 Security</a> ·
-  <a href="#-build--test-from-source">🚀 Build &amp; Test</a> ·
+  <a href="#-download-apk-or-build-from-source">🚀 Download &amp; Build</a> ·
   <a href="#-repository-layout">🗂️ Code Layout</a> ·
   <a href="#-license">📄 License</a>
 </p>
@@ -89,7 +89,15 @@ flowchart LR
 
 ---
 
-## 🚀 Build &amp; Test from Source
+## 🚀 Download APK or Build from Source
+
+### Direct Signed APK Download (Recommended · Built-In Remote Updates)
+
+- **Official CDN (Fastest)**: [Download latest signed APK](https://dl.hsocial.app/releases/v0.8.2/hsocial_0.8.2_android.apk) *(Android v1.0.1 build 23 · synced with hsocial v0.8.2 · Zero GMS · SHA-256 verified)*
+- **GitHub Releases**: [honestTai/hsocial-android/releases/latest](https://github.com/honestTai/hsocial-android/releases/latest) *(with `SHA256SUMS.txt`)*
+- **In-App Remote OTA Updates**: Installed APKs automatically check `https://hsocial.app/android/latest.json`, download updates inside the app with streaming SHA-256 verification, and launch the Android package installer directly.
+
+### Build &amp; Test from Source
 
 ### Prerequisites
 
